@@ -9,9 +9,92 @@ import (
 	"testing"
 
 	"github.com/GMWalletApp/epusdt/config"
+	"github.com/GMWalletApp/epusdt/internal/selfupdate"
 	"github.com/GMWalletApp/epusdt/internal/version"
 	"github.com/labstack/echo/v4"
+	"github.com/spf13/viper"
 )
+
+func enableUpdateCheck(t *testing.T) {
+	t.Helper()
+	viper.Set("update_check_enabled", true)
+	viper.Set("update_repository", "acme/pay")
+	originalRepo := config.UpdateRepository
+	config.UpdateRepository = "acme/pay"
+	t.Cleanup(func() {
+		viper.Set("update_check_enabled", false)
+		viper.Set("update_repository", "")
+		config.UpdateRepository = originalRepo
+	})
+}
+
+func TestUpdateEndpointsStayOfflineWhenDisabled(t *testing.T) {
+	original := systemReleaseChecker
+	defer func() { systemReleaseChecker = original }()
+	systemReleaseChecker = fakeReleaseChecker{err: errors.New("GitHub must not be contacted")}
+	viper.Set("update_check_enabled", false)
+
+	e := echo.New()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/admin/api/v1/system/version/check", nil)
+	if err := Ctrl.CheckSystemUpdate(e.NewContext(req, rec)); err != nil {
+		t.Fatal(err)
+	}
+	var check struct {
+		Data version.CheckResult `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &check); err != nil || rec.Code != http.StatusOK || check.Data.HasUpdate {
+		t.Fatalf("check status=%d body=%s err=%v", rec.Code, rec.Body.String(), err)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/admin/api/v1/system/update/capability", nil)
+	if err := Ctrl.GetUpdateCapability(e.NewContext(req, rec)); err != nil {
+		t.Fatal(err)
+	}
+	var capability struct {
+		Data selfupdate.Capability `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &capability); err != nil || capability.Data.CanUpdate || capability.Data.BlockReason != selfupdate.BlockDisabled {
+		t.Fatalf("capability body=%s err=%v", rec.Body.String(), err)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/admin/api/v1/system/update/start", nil)
+	if err := Ctrl.StartSystemUpdate(e.NewContext(req, rec)); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code == http.StatusOK {
+		t.Fatalf("update start must be refused, body=%s", rec.Body.String())
+	}
+}
+
+func TestUpdateEndpointsStayOfflineWithoutRepository(t *testing.T) {
+	original := systemReleaseChecker
+	defer func() { systemReleaseChecker = original }()
+	systemReleaseChecker = fakeReleaseChecker{err: errors.New("GitHub must not be contacted")}
+	viper.Set("update_check_enabled", true)
+	viper.Set("update_repository", "")
+	originalRepo := config.UpdateRepository
+	config.UpdateRepository = ""
+	t.Cleanup(func() {
+		viper.Set("update_check_enabled", false)
+		config.UpdateRepository = originalRepo
+	})
+
+	e := echo.New()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/admin/api/v1/system/version/check", nil)
+	if err := Ctrl.CheckSystemUpdate(e.NewContext(req, rec)); err != nil {
+		t.Fatal(err)
+	}
+	var check struct {
+		Data version.CheckResult `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &check); err != nil || rec.Code != http.StatusOK || check.Data.HasUpdate {
+		t.Fatalf("check status=%d body=%s err=%v", rec.Code, rec.Body.String(), err)
+	}
+}
 
 type fakeReleaseChecker struct {
 	result  *version.CheckResult
@@ -28,11 +111,12 @@ func (f fakeReleaseChecker) FetchLatestRelease(context.Context, string) (*versio
 }
 
 func TestCheckSystemUpdateReturnsResult(t *testing.T) {
+	enableUpdateCheck(t)
 	original := systemReleaseChecker
 	defer func() { systemReleaseChecker = original }()
 	systemReleaseChecker = fakeReleaseChecker{result: &version.CheckResult{
 		CurrentVersion: "v1.0.0", LatestVersion: "v1.1.0", HasUpdate: true,
-		ReleaseURL: "https://github.com/GMWalletApp/epusdt/releases/tag/v1.1.0",
+		ReleaseURL: "https://github.com/acme/pay/releases/tag/v1.1.0",
 	}}
 
 	e := echo.New()
@@ -101,6 +185,7 @@ func TestCheckSystemUpdateMapsFailureStates(t *testing.T) {
 		{name: "upstream failure", err: errors.New("connection reset"), code: http.StatusBadGateway},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			enableUpdateCheck(t)
 			original := systemReleaseChecker
 			defer func() { systemReleaseChecker = original }()
 			systemReleaseChecker = fakeReleaseChecker{err: tt.err}

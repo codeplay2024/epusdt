@@ -139,6 +139,16 @@ func GetAmountPrecision() int {
 	return NormalizeAmountPrecision(GetSettingInt(mdb.SettingKeyAmountPrecision, DefaultAmountPrecision))
 }
 
+// GetWalletAllocateMode returns random or sequential. Unknown values fall back
+// to random so address assignment stays unpredictable by default.
+func GetWalletAllocateMode() string {
+	mode := strings.ToLower(strings.TrimSpace(GetSettingString(mdb.SettingKeyWalletAllocateMode, mdb.SettingDefaultWalletAllocateMode)))
+	if mode == mdb.WalletAllocateModeSequential {
+		return mdb.WalletAllocateModeSequential
+	}
+	return mdb.WalletAllocateModeRandom
+}
+
 // EnsureDefaultForcedRateList restores the built-in CNY stablecoin rate only
 // when the forced rate setting is completely empty. Any non-empty user JSON is
 // treated as intentional and is never merged or overwritten.
@@ -210,6 +220,10 @@ func GetBrandLogoURL() string {
 
 func GetBrandWebsiteTitle() string {
 	return getFirstNonEmptySetting("", mdb.SettingKeyBrandSiteTitle, mdb.SettingKeyBrandPageTitle)
+}
+
+func GetBrandSuccessCopy() string {
+	return getFirstNonEmptySetting("", mdb.SettingKeyBrandSuccessCopy, mdb.SettingKeyBrandPaySuccess)
 }
 
 func GetBrandSupportURL() string {

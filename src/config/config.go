@@ -183,21 +183,28 @@ func normalizeStaticURLPath(path string) string {
 // normalizeUpdateRepository keeps the release source server-side and limits
 // it to the owner/name form accepted by the GitHub API. The browser never
 // supplies this value, which prevents turning the check endpoint into a URL
-// proxy.
+// proxy. An empty or invalid value stays empty so this fork never falls back
+// to an upstream repository.
 func normalizeUpdateRepository(repository string) string {
 	repository = strings.TrimSpace(repository)
 	if repository == "" {
-		return "GMWalletApp/epusdt"
+		return ""
 	}
 	parts := strings.Split(repository, "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.ContainsAny(repository, "\\?#:") {
-		return "GMWalletApp/epusdt"
+		return ""
 	}
 	return repository
 }
 
-// GetUpdateRepository returns the configured GitHub owner/name. Init must have
-// run before serving requests; the fallback keeps tests and CLI commands safe.
+// UpdateCheckEnabled reports whether the admin console may contact GitHub to
+// look for releases and install them. A missing key means disabled.
+func UpdateCheckEnabled() bool {
+	return viper.GetBool("update_check_enabled")
+}
+
+// GetUpdateRepository returns the configured GitHub owner/name. An empty
+// result means no remote release source is configured.
 func GetUpdateRepository() string {
 	if UpdateRepository != "" {
 		return UpdateRepository

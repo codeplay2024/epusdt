@@ -15,6 +15,7 @@ import (
 	"github.com/GMWalletApp/epusdt/config"
 	"github.com/GMWalletApp/epusdt/controller/admin"
 	"github.com/GMWalletApp/epusdt/controller/comm"
+	"github.com/GMWalletApp/epusdt/internal/admingate"
 	"github.com/GMWalletApp/epusdt/middleware"
 	"github.com/GMWalletApp/epusdt/model/data"
 	"github.com/GMWalletApp/epusdt/model/mdb"
@@ -63,6 +64,9 @@ func RegisterRoute(e *echo.Echo) {
 
 func RegisterRouteWithScanner(e *echo.Echo, connection config.ScannerConnection) {
 	e.Pre(luluHttp.PublicCashierBoundary(config.CashierScriptOrigin(), false))
+	e.Pre(admingate.Middleware())
+	e.GET(admingate.EntryPathPrefix+":token", admingate.EntryPage)
+	e.POST(admingate.EntryPathPrefix+":token", admingate.Redeem)
 	e.POST("/", func(c echo.Context) error {
 		return c.String(http.StatusOK, "hello epusdt, https://github.com/GMwalletApp/epusdt")
 	})

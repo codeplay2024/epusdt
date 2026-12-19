@@ -35,6 +35,7 @@ const (
 	SettingKeyDetailedDiagnostics      = "system.detailed_diagnostics"
 	SettingKeyStrictPayment            = "system.strict_payment_verification"
 	SettingKeySystemLogLevel           = "system.log_level"
+	SettingKeyWalletAllocateMode       = "system.wallet_allocate_mode"
 	SettingKeyBrandCheckoutName        = "brand.checkout_name"
 	SettingKeyBrandSiteName            = "brand.site_name"
 	SettingKeyBrandLogoUrl             = "brand.logo_url"
@@ -88,6 +89,9 @@ const (
 
 const (
 	SettingDefaultSystemLogLevel     = "error"
+	SettingDefaultWalletAllocateMode = "random"
+	WalletAllocateModeRandom         = "random"
+	WalletAllocateModeSequential     = "sequential"
 	SettingDefaultRateForcedRateList = `{"cny":{"usdt":0.14705882352941177,"usdc":0.14705882352941177}}`
 	SettingDefaultRateMode           = "fixed"
 	SettingDefaultRateCacheTTL       = 300

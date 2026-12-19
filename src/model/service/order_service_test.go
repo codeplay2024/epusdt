@@ -302,6 +302,66 @@ func TestCreateTransactionRandomWalletAssignmentUsesMoreThanFirstAddress(t *test
 	}
 }
 
+func TestCreateTransactionPrefersIdleWallets(t *testing.T) {
+	cleanup := testutil.SetupTestDatabases(t)
+	defer cleanup()
+	ResetWalletAllocateStateForTest()
+
+	addresses := []string{testutil.TronAddress, testutil.SecondTronAddress, testutil.ThirdTronAddress}
+	for _, address := range addresses {
+		if _, err := data.AddWalletAddress(address); err != nil {
+			t.Fatalf("add wallet %s: %v", address, err)
+		}
+	}
+
+	seen := map[string]bool{}
+	for i, amount := range []float64{1, 2, 3} {
+		resp, err := CreateTransaction(newCreateTransactionRequest(fmt.Sprintf("idle_%d", i), amount), nil)
+		if err != nil {
+			t.Fatalf("create transaction %d: %v", i, err)
+		}
+		if seen[resp.ReceiveAddress] {
+			t.Fatalf("address %s reused while idle wallets remained", resp.ReceiveAddress)
+		}
+		seen[resp.ReceiveAddress] = true
+	}
+	if len(seen) != 3 {
+		t.Fatalf("assigned addresses = %v, want all three wallets", seen)
+	}
+}
+
+func TestCreateTransactionSequentialWalletAssignment(t *testing.T) {
+	cleanup := testutil.SetupTestDatabases(t)
+	defer cleanup()
+	ResetWalletAllocateStateForTest()
+
+	if err := data.SetSetting(mdb.SettingGroupSystem, mdb.SettingKeyWalletAllocateMode, mdb.WalletAllocateModeSequential, mdb.SettingTypeString); err != nil {
+		t.Fatalf("set allocate mode: %v", err)
+	}
+
+	addresses := []string{testutil.TronAddress, testutil.SecondTronAddress, testutil.ThirdTronAddress}
+	for _, address := range addresses {
+		if _, err := data.AddWalletAddress(address); err != nil {
+			t.Fatalf("add wallet %s: %v", address, err)
+		}
+	}
+
+	var got []string
+	for i, amount := range []float64{1, 2, 3, 4} {
+		resp, err := CreateTransaction(newCreateTransactionRequest(fmt.Sprintf("seq_%d", i), amount), nil)
+		if err != nil {
+			t.Fatalf("create transaction %d: %v", i, err)
+		}
+		got = append(got, resp.ReceiveAddress)
+	}
+	want := []string{testutil.TronAddress, testutil.SecondTronAddress, testutil.ThirdTronAddress, testutil.TronAddress}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("sequential assignment = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestCreateTransactionUsesConfiguredAmountPrecision(t *testing.T) {
 	cleanup := testutil.SetupTestDatabases(t)
 	defer cleanup()

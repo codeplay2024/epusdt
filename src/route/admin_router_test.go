@@ -212,6 +212,40 @@ func TestAdminLogin_WrongPassword(t *testing.T) {
 	}
 }
 
+// TestAdminLogin_ThrottlesRepeatedFailures verifies a locked client is refused
+// before its password is checked, even when the password is correct.
+func TestAdminLogin_ThrottlesRepeatedFailures(t *testing.T) {
+	e := setupTestEnv(t)
+	hash, _ := data.HashPassword(testAdminPassword)
+	dao.Mdb.Create(&mdb.AdminUser{
+		Username:     testAdminUsername,
+		PasswordHash: hash,
+		Status:       mdb.AdminUserStatusEnable,
+	})
+	statusCode := func(rec *httptest.ResponseRecorder) int {
+		var resp map[string]interface{}
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		code, _ := resp["status_code"].(float64)
+		return int(code)
+	}
+	for i := 0; i < 10; i++ {
+		rec := doPost(e, "/admin/api/v1/auth/login", map[string]interface{}{
+			"username": testAdminUsername,
+			"password": "wrong-password",
+		})
+		if got := statusCode(rec); got != 10025 {
+			t.Fatalf("attempt %d: status_code=%d body=%s", i+1, got, rec.Body.String())
+		}
+	}
+	rec := doPost(e, "/admin/api/v1/auth/login", map[string]interface{}{
+		"username": testAdminUsername,
+		"password": testAdminPassword,
+	})
+	if got := statusCode(rec); got != 10050 {
+		t.Fatalf("locked login: status_code=%d body=%s", got, rec.Body.String())
+	}
+}
+
 // TestAdminLogin_MissingFields verifies missing required fields return 4xx.
 func TestAdminLogin_MissingFields(t *testing.T) {
 	e := setupTestEnv(t)
@@ -1921,6 +1955,36 @@ func TestAdminSettings_AmountPrecisionValidationAndListing(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected settings list to include %s", mdb.SettingKeyAmountPrecision)
+	}
+
+	rec = doPutAdmin(e, "/admin/api/v1/settings", map[string]interface{}{
+		"items": []map[string]interface{}{
+			{"group": "system", "key": mdb.SettingKeyWalletAllocateMode, "value": "sequential", "type": "string"},
+		},
+	}, token)
+	resp = assertOK(t, rec)
+	results, ok = resp["data"].([]interface{})
+	if !ok || len(results) != 1 {
+		t.Fatalf("expected one allocate-mode result, got %T %v", resp["data"], resp["data"])
+	}
+	result, _ = results[0].(map[string]interface{})
+	if result["ok"] != true {
+		t.Fatalf("wallet allocate mode upsert result = %v", result)
+	}
+
+	rec = doPutAdmin(e, "/admin/api/v1/settings", map[string]interface{}{
+		"items": []map[string]interface{}{
+			{"group": "system", "key": mdb.SettingKeyWalletAllocateMode, "value": "round-robin", "type": "string"},
+		},
+	}, token)
+	resp = assertOK(t, rec)
+	results, ok = resp["data"].([]interface{})
+	if !ok || len(results) != 1 {
+		t.Fatalf("expected one invalid allocate-mode result, got %T %v", resp["data"], resp["data"])
+	}
+	result, _ = results[0].(map[string]interface{})
+	if result["ok"] == true {
+		t.Fatalf("invalid wallet allocate mode was accepted: %v", result)
 	}
 
 	rec = doPutAdmin(e, "/admin/api/v1/settings", map[string]interface{}{

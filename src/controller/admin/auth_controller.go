@@ -51,13 +51,19 @@ func (c *BaseAdminController) Login(ctx echo.Context) error {
 	if err := c.ValidateStruct(ctx, req); err != nil {
 		return c.FailJson(ctx, err)
 	}
+	clientIP := ctx.RealIP()
+	if !adminLoginLimiter.Allowed(clientIP, req.Username) {
+		return c.FailJson(ctx, constant.AdminLoginThrottledErr)
+	}
 	user, err := data.GetAdminUserByUsername(req.Username)
 	if err != nil {
 		return c.FailJson(ctx, err)
 	}
 	if user.ID == 0 || !data.VerifyPassword(user.PasswordHash, req.Password) {
+		adminLoginLimiter.Failed(clientIP, req.Username)
 		return c.FailJson(ctx, constant.AdminInvalidCredentialErr)
 	}
+	adminLoginLimiter.Succeeded(clientIP, req.Username)
 	if user.Status != mdb.AdminUserStatusEnable {
 		return c.FailJson(ctx, constant.AdminUserDisabledErr)
 	}

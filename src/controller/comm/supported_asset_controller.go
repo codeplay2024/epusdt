@@ -204,6 +204,7 @@ func (c *BaseCommController) GetPublicConfig(ctx echo.Context) error {
 			WithdrawalReminderEnabled: data.GetSettingBool(mdb.SettingKeyBrandWithdrawalReminder, false),
 			PaymentReminderTitle:      data.GetSettingString(mdb.SettingKeyBrandReminderTitle, ""),
 			PaymentReminderBody:       data.GetSettingString(mdb.SettingKeyBrandReminderBody, ""),
+			SuccessCopy:               data.GetBrandSuccessCopy(),
 			CashierName:               data.GetBrandCashierName(),
 			LogoURL:                   data.GetBrandLogoURL(),
 			WebsiteTitle:              data.GetBrandWebsiteTitle(),

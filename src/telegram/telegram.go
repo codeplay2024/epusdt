@@ -5,12 +5,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/GMWalletApp/epusdt/internal/admingate"
 	"github.com/GMWalletApp/epusdt/model/data"
 	"github.com/GMWalletApp/epusdt/util/log"
 	tb "gopkg.in/telebot.v3"
-	"gopkg.in/telebot.v3/middleware"
 )
 
 // bots is the single bot instance backing slash-command handlers
@@ -20,7 +21,7 @@ import (
 // notifications only (via notify/dispatcher.go).
 var (
 	bots        *tb.Bot
-	adminChatID int64
+	adminChatID atomic.Int64
 	reloadMu    sync.Mutex
 )
 
@@ -80,7 +81,7 @@ func reloadBot(reason string) error {
 		log.Sugar.Infof("[telegram] command bot credentials missing in settings; command bot disabled (reason=%s)", reason)
 		return nil
 	}
-	adminChatID = cfg.ChatID
+	adminChatID.Store(cfg.ChatID)
 
 	botSetting := tb.Settings{
 		Token:       cfg.BotToken,
@@ -102,14 +103,52 @@ func reloadBot(reason string) error {
 	return nil
 }
 
-// RegisterHandle wires slash-command and text-message routes. The
-// admin whitelist uses the chat_id from the command bot settings.
+// RegisterHandle wires slash-command and text-message routes. Every
+// handler, including inline-button callbacks registered later, must be
+// wrapped with adminOnly.
 func RegisterHandle() {
 	if bots == nil {
 		return
 	}
-	adminOnly := bots.Group()
-	adminOnly.Use(middleware.Whitelist(adminChatID))
-	adminOnly.Handle(START_CMD, WalletList)
-	adminOnly.Handle(tb.OnText, OnTextMessageHandle)
+	bots.Handle(START_CMD, adminOnly(WalletList))
+	bots.Handle(LOGIN_CMD, adminOnly(SendAdminLoginLink))
+	bots.Handle(tb.OnText, adminOnly(OnTextMessageHandle))
+}
+
+// SendAdminLoginLink replies with a one-time admin console entry link. Link
+// previews stay disabled so Telegram never opens the link itself.
+func SendAdminLoginLink(c tb.Context) error {
+	if !admingate.Enabled() {
+		return c.Send("后台登录门禁未开启（.env 中 admin_login_gate=false），可直接访问后台。")
+	}
+	link, err := admingate.IssueLink()
+	if err != nil {
+		log.Sugar.Errorf("[telegram] issue admin login link failed: %v", err)
+		return c.Send("生成登录链接失败，请查看服务日志。")
+	}
+	message := fmt.Sprintf("后台一次性登录链接（%d 分钟内有效，只能使用一次）：\n%s\n\n打开后点击按钮进入，仍需输入管理员账号和密码。",
+		int(admingate.TicketTTL.Minutes()), link)
+	return c.Send(message, &tb.SendOptions{DisableWebPagePreview: true})
+}
+
+// adminOnly silently drops any update that is not sent by the configured
+// admin in a private chat with the bot. Non-admins get no reply at all.
+func adminOnly(next tb.HandlerFunc) tb.HandlerFunc {
+	return func(c tb.Context) error {
+		if !isAdminUpdate(c) {
+			return nil
+		}
+		return next(c)
+	}
+}
+
+// A private chat's ID equals the user's ID, so requiring both to match the
+// admin ID rejects groups, channels and inline-message callbacks.
+func isAdminUpdate(c tb.Context) bool {
+	admin := adminChatID.Load()
+	if admin == 0 {
+		return false
+	}
+	sender, chat := c.Sender(), c.Chat()
+	return sender != nil && chat != nil && sender.ID == admin && chat.ID == admin
 }

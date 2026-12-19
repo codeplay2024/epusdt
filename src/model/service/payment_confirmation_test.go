@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -13,7 +15,74 @@ import (
 	"github.com/GMWalletApp/epusdt/model/dao"
 	"github.com/GMWalletApp/epusdt/model/data"
 	"github.com/GMWalletApp/epusdt/model/mdb"
+	"github.com/gagliardetto/solana-go"
 )
+
+// A single scan source claims a transfer to the order address; the second
+// provider reads the same transaction hash paying someone else.
+func TestFabricatedNonEVMTransferIsNotCredited(t *testing.T) {
+	for _, network := range []string{mdb.NetworkTron, mdb.NetworkSolana} {
+		t.Run(network, func(t *testing.T) {
+			defer testutil.SetupTestDatabases(t)()
+			chain := mdb.Chain{Network: network, DisplayName: network, Enabled: true, MinConfirmations: 1}
+			if err := dao.Mdb.Where("network = ?", network).Assign(map[string]any{"enabled": true, "min_confirmations": 1}).FirstOrCreate(&chain).Error; err != nil {
+				t.Fatal(err)
+			}
+			e := scanner.Activity{Network: network, TxID: "0x1234", Height: 10, Confirmations: 10000, TimeMS: time.Now().Add(2 * time.Second).Truncate(time.Second).UnixMilli()}
+			token := mdb.ChainToken{Network: network, Enabled: true}
+			var recipient string
+			var independent json.RawMessage
+			switch network {
+			case mdb.NetworkTron:
+				recipient, _ = scanner.Canonical(network, "411111111111111111111111111111111111111111")
+				token.Symbol, token.Decimals = "TRX", 6
+				transfer := func(to string) json.RawMessage {
+					return json.RawMessage(fmt.Sprintf(`{"txID":"0x1234","ret":[{"contractRet":"SUCCESS"}],"raw_data":{"contract":[{"type":"TransferContract","parameter":{"value":{"amount":1000000,"to_address":%q}}}]}}`, to))
+				}
+				scanned, _ := json.Marshal(scanner.Evidence{Transaction: transfer("411111111111111111111111111111111111111111"), Receipt: json.RawMessage(`{"id":"0x1234"}`)})
+				e.Data = scanned
+				independent, _ = json.Marshal(scanner.Evidence{
+					Transaction: transfer("412222222222222222222222222222222222222222"),
+					Receipt:     json.RawMessage(fmt.Sprintf(`{"id":"0x1234","blockNumber":10,"blockTimeStamp":%d}`, e.TimeMS)),
+				})
+			case mdb.NetworkSolana:
+				recipient = "So11111111111111111111111111111111111111112"
+				token.Symbol, token.Decimals = "SOL", 9
+				e.Data = json.RawMessage(fmt.Sprintf(`{"meta":{"err":null},"transaction":{"signatures":["0x1234"],"message":{"instructions":[{"programId":"11111111111111111111111111111111","parsed":{"type":"transfer","info":{"destination":%q,"lamports":1000000000}}}]}}}`, recipient))
+				instruction := make([]byte, 12)
+				binary.LittleEndian.PutUint32(instruction, 2)
+				binary.LittleEndian.PutUint64(instruction[4:], 1000000000)
+				independent, _ = json.Marshal(map[string]any{"slot": 10, "blockTime": e.TimeMS / 1000, "meta": map[string]any{"err": nil}, "transaction": map[string]any{"signatures": []string{e.TxID}, "message": map[string]any{"accountKeys": []string{SystemProgramID, "sender", "AttackerReceiver1111111111111111111111111111"}, "instructions": []any{map[string]any{"programIdIndex": 0, "accounts": []int{1, 2}, "data": solana.Base58(instruction)}}}}})
+			}
+			if err := dao.Mdb.Where("network = ? AND symbol = ?", network, token.Symbol).Assign(token).FirstOrCreate(&token).Error; err != nil {
+				t.Fatal(err)
+			}
+			order := mdb.Orders{TradeId: "trade", OrderId: "order", Network: network, Token: token.Symbol, Amount: 1, ActualAmount: 1, ReceiveAddress: normalizeOrderAddressByNetwork(network, recipient), Status: mdb.StatusWaitPay}
+			if err := dao.Mdb.Create(&order).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := data.LockTransaction(network, order.ReceiveAddress, order.Token, order.TradeId, 1, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			e.Addresses = []string{recipient}
+			if err := ApplyChainActivity(context.Background(), e); err != nil {
+				t.Fatal(err)
+			}
+			var job mdb.PaymentConfirmation
+			if err := dao.Mdb.Take(&job).Error; err != nil {
+				t.Fatal(err)
+			}
+			err := ConfirmPayment(t.Context(), nil, func(context.Context, string, string, int64) (json.RawMessage, error) { return independent, nil }, job)
+			if !errors.Is(err, errPaymentMismatch) {
+				t.Fatalf("ConfirmPayment err=%v, want payment mismatch", err)
+			}
+			got, err := data.GetOrderInfoByTradeId(order.TradeId)
+			if err != nil || got.Status == mdb.StatusPaySuccess {
+				t.Fatalf("fabricated transfer was credited: status=%d err=%v", got.Status, err)
+			}
+		})
+	}
+}
 
 func TestFailedIndependentEVMReceiptMovesOrderToReview(t *testing.T) {
 	defer testutil.SetupTestDatabases(t)()

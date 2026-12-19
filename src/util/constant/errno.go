@@ -54,6 +54,7 @@ var Errno = map[int]string{
 	10045: "order api key unavailable",
 	10046: "failed to build epay return signature",
 	10049: "invalid receiving address for this network",
+	10050: "too many login attempts, try again later",
 	404:   "no stable release available",
 	409:   "update already in progress",
 	429:   "GitHub API rate limit exceeded",
@@ -112,6 +113,7 @@ var (
 	OrderApiKeyUnavailableErr  = Err(10045)
 	EPayReturnSignatureErr     = Err(10046)
 	InvalidReceivingAddress    = Err(10049)
+	AdminLoginThrottledErr     = Err(10050)
 	UpdateNoReleaseErr         = Err(404)
 	UpdateInProgressErr        = Err(409)
 	UpdateNotSupportedErr      = Err(422)

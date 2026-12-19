@@ -42,6 +42,12 @@ func normalizeLockNetwork(network string) string {
 	return strings.ToLower(strings.TrimSpace(network))
 }
 
+// NormalizeReceivingAddress returns the address key used for locks and
+// allocation comparisons.
+func NormalizeReceivingAddress(network, address string) string {
+	return normalizeLockAddress(network, address)
+}
+
 func normalizeLockAddress(network, address string) string {
 	address = strings.TrimSpace(address)
 	network = normalizeLockNetwork(network)
@@ -795,4 +801,37 @@ func UnLockTransactionByTradeId(tradeID string) error {
 
 func CleanupExpiredTransactionLocks() error {
 	return dao.RuntimeDB.Where(SQLiteTimestampUTCExpr("expires_at")+" <= ?", orderTimeUTC(time.Now())).Delete(&mdb.TransactionLock{}).Error
+}
+
+// BusyReceivingAddressSet returns normalized addresses that currently have an
+// outstanding invoice or an unexpired amount lock on the given network.
+func BusyReceivingAddressSet(network string) (map[string]struct{}, error) {
+	network = normalizeLockNetwork(network)
+	busy := map[string]struct{}{}
+
+	var lockAddresses []string
+	if err := dao.RuntimeDB.Model(&mdb.TransactionLock{}).
+		Where("network = ?", network).
+		Where(SQLiteTimestampUTCExpr("expires_at")+" > ?", orderTimeUTC(time.Now())).
+		Distinct("address").
+		Pluck("address", &lockAddresses).Error; err != nil {
+		return nil, err
+	}
+	for _, address := range lockAddresses {
+		busy[normalizeLockAddress(network, address)] = struct{}{}
+	}
+
+	var orderAddresses []string
+	if err := dao.Mdb.Model(&mdb.Orders{}).
+		Where("network = ?", network).
+		Where("status IN ?", []int{mdb.StatusWaitPay, mdb.StatusConfirming}).
+		Where("receive_address <> ''").
+		Distinct("receive_address").
+		Pluck("receive_address", &orderAddresses).Error; err != nil {
+		return nil, err
+	}
+	for _, address := range orderAddresses {
+		busy[normalizeLockAddress(network, address)] = struct{}{}
+	}
+	return busy, nil
 }

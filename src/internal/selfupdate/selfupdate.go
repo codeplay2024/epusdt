@@ -38,6 +38,7 @@ const (
 	BlockDirNotWritable = "dir_not_writable"
 	BlockExecNotFound   = "exec_not_found"
 	BlockAssetNotFound  = "asset_not_found"
+	BlockDisabled       = "disabled"
 	StageIdle           = "idle"
 	StageChecking       = "checking"
 	StageDownloading    = "downloading"

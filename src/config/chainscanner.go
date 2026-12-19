@@ -16,6 +16,12 @@ func scannerOption(key string) string {
 	return strings.TrimSpace(viper.GetString(strings.ToLower(key)))
 }
 
+// ChainScannerDiscovery reports whether the embedded scanner may fetch public
+// RPC directories and use the endpoints they list. Absent means disabled.
+func ChainScannerDiscovery() bool {
+	return strings.EqualFold(scannerOption("CHAINSCANNER_DISCOVERY"), "true")
+}
+
 // ScannerConnection is resolved once at startup and shared by the payment
 // workers and the authenticated admin proxy.
 type ScannerConnection struct {

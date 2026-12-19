@@ -258,7 +258,7 @@ func ConfirmPayment(ctx context.Context, feed scanner.Feed, lookup ObservedTrans
 		if err != nil {
 			return err
 		}
-		creditActivity, err = verifyIndependentEVMReceipt(e, result)
+		creditActivity, err = verifyIndependentActivity(e, result)
 		if err != nil {
 			return fmt.Errorf("%w: %v", errPaymentMismatch, err)
 		}
@@ -277,6 +277,22 @@ func ConfirmPayment(ctx context.Context, feed scanner.Feed, lookup ObservedTrans
 	}
 	sendPaymentNotification(&order)
 	return nil
+}
+
+// verifyIndependentActivity rebuilds the credited transfer from the second
+// provider's read, so a single scan source cannot fabricate a payment.
+func verifyIndependentActivity(observed scanner.Activity, raw json.RawMessage) (scanner.Activity, error) {
+	switch {
+	case scanner.IsEVM(observed.Network):
+		return verifyIndependentEVMReceipt(observed, raw)
+	case observed.Network == mdb.NetworkTon:
+		// A TON hash commits to the whole transaction cell, which
+		// applyTONActivity re-hashes, so an independent sighting of the hash
+		// already pins the credited content.
+		return observed, nil
+	default:
+		return manualLookupActivity(observed, raw)
+	}
 }
 
 func verifyIndependentEVMReceipt(observed scanner.Activity, raw json.RawMessage) (scanner.Activity, error) {

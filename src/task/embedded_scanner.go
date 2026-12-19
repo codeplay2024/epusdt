@@ -55,7 +55,7 @@ func startEmbeddedScanner(ctx context.Context, path string, networks []scanner.N
 			log.Sugar.Errorf("[ChainScanner] embedded server: %v", err)
 		}
 	})
-	if len(networks) > 0 {
+	if len(networks) > 0 && config.ChainScannerDiscovery() {
 		workers.Go(func() { registry.RunChainList(ctx) })
 	}
 	for _, network := range networks {

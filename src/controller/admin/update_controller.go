@@ -23,6 +23,10 @@ var systemUpdateManager = selfupdate.NewManager(func(ctx context.Context) (*vers
 	return systemReleaseChecker.FetchLatestRelease(ctx, config.GetUpdateRepository())
 }, config.GetAppVersion)
 
+func updateChecksAllowed() bool {
+	return config.UpdateCheckEnabled() && config.GetUpdateRepository() != ""
+}
+
 type CurrentVersionResult struct {
 	CurrentVersion string `json:"current_version"`
 	TargetVersion  string `json:"target_version"`
@@ -69,6 +73,10 @@ func (c *BaseAdminController) GetCurrentSystemVersion(ctx echo.Context) error {
 // @Router       /admin/api/v1/system/version/check [get]
 func (c *BaseAdminController) CheckSystemUpdate(ctx echo.Context) error {
 	ctx.Response().Header().Set("Cache-Control", "no-store")
+	if !updateChecksAllowed() {
+		current := config.GetAppVersion()
+		return c.SucJson(ctx, version.CheckResult{CurrentVersion: current, LatestVersion: current})
+	}
 	requestContext, cancel := context.WithTimeout(ctx.Request().Context(), 12*time.Second)
 	defer cancel()
 
@@ -101,6 +109,11 @@ func releaseCheckError(err error) error {
 func (c *BaseAdminController) GetUpdateCapability(ctx echo.Context) error {
 	ctx.Response().Header().Set("Cache-Control", "no-store")
 	capability := systemUpdateManager.Capability()
+	if !updateChecksAllowed() {
+		capability.CanUpdate, capability.CanRestart = false, false
+		capability.BlockReason, capability.AssetName = selfupdate.BlockDisabled, ""
+		return c.SucJson(ctx, capability)
+	}
 	if capability.CanUpdate {
 		requestContext, cancel := context.WithTimeout(ctx.Request().Context(), 12*time.Second)
 		release, err := systemReleaseChecker.FetchLatestRelease(requestContext, config.GetUpdateRepository())
@@ -135,6 +148,9 @@ func (c *BaseAdminController) GetUpdateStatus(ctx echo.Context) error {
 // @Router       /admin/api/v1/system/update/start [post]
 func (c *BaseAdminController) StartSystemUpdate(ctx echo.Context) error {
 	ctx.Response().Header().Set("Cache-Control", "no-store")
+	if !updateChecksAllowed() {
+		return c.FailJson(ctx, constant.UpdateNotSupportedErr)
+	}
 	requestContext, cancel := context.WithTimeout(ctx.Request().Context(), 15*time.Second)
 	defer cancel()
 	if err := systemUpdateManager.Start(requestContext, ctx.QueryParam("target_version")); err != nil {

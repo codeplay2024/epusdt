@@ -77,6 +77,7 @@ import (
 //     system.order_expiration_time (int) — order expiry in minutes
 //     system.amount_precision      (int) — payment amount precision, 2-6 decimals (default 2)
 //     system.log_level             (string) — runtime log level: debug, info, warn, error (default error)
+//     system.wallet_allocate_mode  (string) — receiving address assignment: random or sequential (default random)
 type SettingUpsertItem struct {
 	Group string      `json:"group" enums:"brand,rate,system,epay,okpay,xlayer" example:"epay"`
 	Key   string      `json:"key" example:"epay.default_network"`
@@ -200,6 +201,10 @@ func (c *BaseAdminController) UpsertSettings(ctx echo.Context) error {
 			item.Type = mdb.SettingTypeInt
 		}
 		if key == mdb.SettingKeySystemLogLevel {
+			item.Group = mdb.SettingGroupSystem
+			item.Type = mdb.SettingTypeString
+		}
+		if key == mdb.SettingKeyWalletAllocateMode {
 			item.Group = mdb.SettingGroupSystem
 			item.Type = mdb.SettingTypeString
 		}
@@ -366,6 +371,15 @@ func normalizeAndValidateSettingItem(group, key, value string) (string, error) {
 			return value, err
 		}
 		return normalized, nil
+	case mdb.SettingKeyWalletAllocateMode:
+		if strings.ToLower(strings.TrimSpace(group)) != mdb.SettingGroupSystem {
+			return value, fmt.Errorf("%s must use group %s", key, mdb.SettingGroupSystem)
+		}
+		mode := strings.ToLower(strings.TrimSpace(value))
+		if mode != mdb.WalletAllocateModeRandom && mode != mdb.WalletAllocateModeSequential {
+			return value, fmt.Errorf("%s must be random or sequential", key)
+		}
+		return mode, nil
 	}
 	return value, nil
 }

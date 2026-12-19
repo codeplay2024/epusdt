@@ -35,6 +35,12 @@ func PublicCashierBoundary(origin *url.URL, installing bool) echo.MiddlewareFunc
 	}
 }
 
+// IsPublicCashierPath reports whether a cleaned URL path belongs to the public
+// payment surface (checkout pages, payment APIs and static assets).
+func IsPublicCashierPath(p string) bool {
+	return publicCashierPath(p)
+}
+
 func publicCashierPath(p string) bool {
 	for _, prefix := range []string{"/cashier/", "/payments/", "/pay/", "/assets/", "/images/", "/static/"} {
 		if strings.HasPrefix(p, prefix) {

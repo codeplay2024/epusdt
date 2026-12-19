@@ -1,0 +1,51 @@
+services:
+  chainscanner:
+    profiles: ["scanner"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${EPUSDT_IMAGE:-epusdt-local:latest}
+    container_name: epusdt-chainscanner
+    restart: always
+    command: ["./chainscanner", "-config", "/app/runtime/chainscanner.json"]
+    environment:
+      CHAINSCANNER_LISTEN: "0.0.0.0:9081"
+      CHAINSCANNER_DB: "/app/runtime/chainscanner.db"
+      CHAINSCANNER_TOKEN:
+      CHAINSCANNER_ADMIN_TOKEN:
+    expose:
+      - "9081"
+    volumes:
+      - ./runtime/chainscanner:/app/runtime
+    networks:
+      - epusdt-net
+
+  epusdt:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${EPUSDT_IMAGE:-epusdt-local:latest}
+    container_name: epusdt
+    read_only: ${EPUSDT_READ_ONLY:-false}
+    restart: always
+    ports:
+      - "${EPUSDT_PORT:-8000}:8000"
+    environment:
+      EPUSDT_CONFIG: "/app/runtime/.env"
+      EPUSDT_INSTALL:
+      CASHIER_SCRIPT_ORIGIN:
+      APP_URI: "${APP_URI:-}"
+      HTTP_LISTEN: "0.0.0.0:8000"
+      HTTP_TRUSTED_PROXIES: "${HTTP_TRUSTED_PROXIES:-}"
+      CHAINSCANNER_URL:
+      CHAINSCANNER_TOKEN:
+      CHAINSCANNER_ADMIN_TOKEN:
+      CHAINSCANNER_TRANSPORT:
+    volumes:
+      - ./runtime/epusdt:/app/runtime
+    networks:
+      - epusdt-net
+
+networks:
+  epusdt-net:
+    driver: bridge

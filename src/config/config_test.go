@@ -473,13 +473,13 @@ func TestGetRateForCoinCallsRateAPIOnceForUsdtCnyFailure(t *testing.T) {
 }
 
 func TestNormalizeUpdateRepositoryKeepsServerSideRepository(t *testing.T) {
-	if got := normalizeUpdateRepository(""); got != "GMWalletApp/epusdt" {
+	if got := normalizeUpdateRepository(""); got != "" {
 		t.Fatalf("empty repository = %q", got)
 	}
-	if got := normalizeUpdateRepository("https://attacker.test"); got != "GMWalletApp/epusdt" {
+	if got := normalizeUpdateRepository("https://attacker.test"); got != "" {
 		t.Fatalf("invalid repository = %q", got)
 	}
-	if got := normalizeUpdateRepository("GMWalletApp/epusdt"); got != "GMWalletApp/epusdt" {
+	if got := normalizeUpdateRepository("acme/pay"); got != "acme/pay" {
 		t.Fatalf("valid repository = %q", got)
 	}
 }

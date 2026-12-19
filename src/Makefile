@@ -4,7 +4,7 @@ BUILD_TAG ?= 0.0.0-dev
 VERSION_PKG := github.com/GMWalletApp/epusdt/config
 LDFLAGS := -s -w -X $(VERSION_PKG).BuildVersion=$(BUILD_TAG) -X $(VERSION_PKG).BuildType=source
 
-.PHONY: build release build-all swagger \
+.PHONY: build release build-all \
 	linux-amd64 linux-arm64 linux-armv7 \
 	darwin-amd64 darwin-arm64 \
 	windows-amd64 windows-arm64
@@ -41,6 +41,3 @@ windows-arm64:
 	GOOS=windows GOARCH=arm64 go build --trimpath -ldflags="$(LDFLAGS)" -o $(TARGET_DIR)/$(APP)-windows-arm64.exe .
 
 build-all: linux-amd64 linux-arm64 linux-armv7 darwin-amd64 darwin-arm64 windows-amd64 windows-arm64
-
-swagger:
-	swag init --outputTypes json,yaml --parseInternal --parseDependency --parseFuncBody -o docs

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	stdmath "math"
 	mathrand "math/rand/v2"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ const (
 var (
 	gCreateTransactionLock sync.Mutex
 	gOrderProcessingLock   sync.Mutex
+	lastSequentialWalletID sync.Map
 )
 
 var (
@@ -475,10 +477,80 @@ func ReserveAvailableWalletAndAmount(tradeID string, network string, token strin
 	return wallet.Address, wallet.amount, err
 }
 
+func ResetWalletAllocateStateForTest() {
+	lastSequentialWalletID = sync.Map{}
+}
+
+func lastSequentialID(network string) uint64 {
+	if value, ok := lastSequentialWalletID.Load(network); ok {
+		if id, ok := value.(uint64); ok {
+			return id
+		}
+	}
+	return 0
+}
+
+func rotateWalletsAfter(wallets []mdb.WalletAddress, lastID uint64) {
+	if lastID == 0 || len(wallets) == 0 {
+		return
+	}
+	idx := 0
+	found := false
+	for i, wallet := range wallets {
+		if wallet.ID > lastID {
+			idx = i
+			found = true
+			break
+		}
+	}
+	if !found || idx == 0 {
+		return
+	}
+	rotated := append([]mdb.WalletAddress{}, wallets[idx:]...)
+	rotated = append(rotated, wallets[:idx]...)
+	copy(wallets, rotated)
+}
+
+func orderWalletGroup(network string, wallets []mdb.WalletAddress, mode string) {
+	if len(wallets) < 2 {
+		return
+	}
+	if mode == mdb.WalletAllocateModeSequential {
+		sort.Slice(wallets, func(i, j int) bool { return wallets[i].ID < wallets[j].ID })
+		rotateWalletsAfter(wallets, lastSequentialID(network))
+		return
+	}
+	shuffleWalletAddresses(wallets)
+}
+
+func arrangeWalletAddresses(network string, wallets []mdb.WalletAddress) ([]mdb.WalletAddress, error) {
+	busy, err := data.BusyReceivingAddressSet(network)
+	if err != nil {
+		return nil, err
+	}
+	idle := make([]mdb.WalletAddress, 0, len(wallets))
+	occupied := make([]mdb.WalletAddress, 0)
+	for _, wallet := range wallets {
+		if _, used := busy[data.NormalizeReceivingAddress(network, wallet.Address)]; used {
+			occupied = append(occupied, wallet)
+			continue
+		}
+		idle = append(idle, wallet)
+	}
+	mode := data.GetWalletAllocateMode()
+	orderWalletGroup(network, idle, mode)
+	orderWalletGroup(network, occupied, mode)
+	return append(idle, occupied...), nil
+}
+
 func reserveAvailableWalletAndAmount(tradeID string, network string, token string, amount float64, walletAddress []mdb.WalletAddress) (walletReservation, error) {
 	availableAmount := amount
 	amountPrecision := data.GetAmountPrecision()
-	shuffleWalletAddresses(walletAddress)
+	arranged, err := arrangeWalletAddresses(network, walletAddress)
+	if err != nil {
+		return walletReservation{}, err
+	}
+	walletAddress = arranged
 
 	tryLockWalletFunc := func(targetAmount float64) (walletReservation, error) {
 		for _, address := range walletAddress {
@@ -511,6 +583,9 @@ func reserveAvailableWalletAndAmount(tradeID string, network string, token strin
 			return walletReservation{}, err
 		}
 		if wallet.Address != "" {
+			if data.GetWalletAllocateMode() == mdb.WalletAllocateModeSequential {
+				lastSequentialWalletID.Store(network, wallet.ID)
+			}
 			return wallet, nil
 		}
 		decimalOldAmount := decimal.NewFromFloat(availableAmount)

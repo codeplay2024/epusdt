@@ -170,6 +170,7 @@ func GetAvailableWalletAddressByNetwork(network string) ([]mdb.WalletAddress, er
 	err := dao.Mdb.Model(list).
 		Where("status = ?", mdb.TokenStatusEnable).
 		Where("network = ?", network).
+		Order("id ASC").
 		Find(&list).Error
 	if err != nil {
 		return nil, err

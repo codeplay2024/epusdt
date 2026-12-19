@@ -167,6 +167,8 @@ func waitForHTTPReady(addr net.Addr) error {
 	if host == "" || host == "0.0.0.0" {
 		host = "127.0.0.1"
 	}
+	// The admin login gate answers "/" with 404, so any non-5xx reply counts
+	// as a serving listener.
 	probeURL := "http://" + net.JoinHostPort(host, port) + "/"
 	client := &http.Client{Timeout: 2 * time.Second}
 	deadline := time.Now().Add(10 * time.Second)
@@ -175,7 +177,7 @@ func waitForHTTPReady(addr net.Addr) error {
 		response, err := client.Get(probeURL)
 		if err == nil {
 			_ = response.Body.Close()
-			if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+			if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusInternalServerError {
 				return nil
 			}
 			err = fmt.Errorf("HTTP readiness probe returned %s", response.Status)

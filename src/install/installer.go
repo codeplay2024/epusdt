@@ -1,8 +1,8 @@
 // Package install provides a first-run setup REST API.
 //
 // When the .env config file is absent (or has install=true) the HTTP start
-// command calls RunInstallServer, which listens on the same address the main
-// server will eventually use (default :8000) and mounts two JSON endpoints
+// command calls RunInstallServer, which listens on 127.0.0.1:8000 (local host
+// only) and mounts two JSON endpoints
 // consumed by the frontend install UI:
 //
 //	GET  /api/install/defaults  — default field values for the form
@@ -15,7 +15,7 @@
 //
 // Once install state is initialized and the .env is finalized with
 // install=false, the install server stops and normal bootstrap proceeds on the
-// same port without a restart.
+// configured http_listen address without a restart.
 package install
 
 import (
@@ -43,8 +43,9 @@ import (
 )
 
 // DefaultInstallAddr is the listen address used by the install API.
-// Matches the default http_listen so no extra port is needed.
-const DefaultInstallAddr = ":8000"
+// The unauthenticated wizard returns the initial admin password, so it is
+// reachable only from the local host (or from inside the container).
+const DefaultInstallAddr = "127.0.0.1:8000"
 
 // InstallRequest is the payload submitted by the install form.
 // All fields are optional except AppURI; omitted fields fall back to InstallDefaults().
@@ -473,9 +474,15 @@ order_notice_max_retry={{.OrderNoticeMaxRetry}}
 
 api_rate_url=
 
-# GitHub repository used by the authenticated admin version checker.
-# Keep this server-side value in owner/name form; browsers cannot override it.
-update_repository=GMWalletApp/epusdt
+# Optional GitHub owner/name for the admin version checker. Leave empty so this
+# deployment never contacts an upstream repository.
+update_repository=
+# Set to true only after update_repository points at a repository you control.
+update_check_enabled=false
+
+# Set to true to hide the admin console behind one-time entry links obtained
+# from the Telegram bot (/login) or "epusdt admin login-link".
+admin_login_gate=false
 
 # Set to true to re-run the install wizard on next startup.
 install={{.InstallValue}}
@@ -487,4 +494,6 @@ chainscanner_token=
 chainscanner_admin_token=
 # ws (default), grpc or http (long polling).
 chainscanner_transport=ws
+# Set to true to fetch public RPC directories and use the endpoints they list.
+chainscanner_discovery=false
 `))

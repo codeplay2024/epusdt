@@ -18,6 +18,37 @@ set_env_key() {
   fi
 }
 
+read_env_key() {
+  file="$1"
+  key="$2"
+  grep "^${key}=" "${file}" 2>/dev/null | tail -n 1 | cut -d= -f2-
+}
+
+# Docker 把宿主机反代的请求转进容器时，容器看到的来源通常是网桥网关，不是 127.0.0.1。
+detect_default_gateway() {
+  hex="$(awk '$2 == "00000000" { print $3; exit }' /proc/net/route 2>/dev/null || true)"
+  [ -n "${hex}" ] || return 0
+  printf '%d.%d.%d.%d' \
+    "$((0x$(printf '%s' "${hex}" | cut -c7-8)))" \
+    "$((0x$(printf '%s' "${hex}" | cut -c5-6)))" \
+    "$((0x$(printf '%s' "${hex}" | cut -c3-4)))" \
+    "$((0x$(printf '%s' "${hex}" | cut -c1-2)))"
+}
+
+ensure_local_proxy_trust() {
+  file="$1"
+  current="$(read_env_key "${file}" "http_trusted_proxies")"
+  if [ -n "${current}" ]; then
+    return 0
+  fi
+  gateway="$(detect_default_gateway)"
+  if [ -n "${gateway}" ]; then
+    set_env_key "${file}" "http_trusted_proxies" "127.0.0.1,${gateway}"
+  else
+    set_env_key "${file}" "http_trusted_proxies" "127.0.0.1"
+  fi
+}
+
 render_chainscanner_config() {
   config_file="$1"
   listen_addr="${CHAINSCANNER_LISTEN:-0.0.0.0:9081}"
@@ -95,6 +126,8 @@ prepare_epusdt_config() {
   if [ -n "${HTTP_TRUSTED_PROXIES:-}" ]; then
     set_env_key "${target_env}" "http_trusted_proxies" "${HTTP_TRUSTED_PROXIES}"
   fi
+  # 本部署固定使用本机反向代理。未手动填写时，自动信任本机和 Docker 网关。
+  ensure_local_proxy_trust "${target_env}"
   if [ -n "${API_RATE_URL:-}" ]; then
     set_env_key "${target_env}" "api_rate_url" "${API_RATE_URL}"
   fi

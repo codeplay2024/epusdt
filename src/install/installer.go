@@ -1,7 +1,7 @@
 // Package install provides a first-run setup REST API.
 //
 // When the .env config file is absent (or has install=true) the HTTP start
-// command calls RunInstallServer, which listens on 127.0.0.1:8000 (local host
+// command calls RunInstallServer, which listens on 127.0.0.1:8030 (local host
 // only) and mounts two JSON endpoints
 // consumed by the frontend install UI:
 //
@@ -45,7 +45,7 @@ import (
 // DefaultInstallAddr is the listen address used by the install API.
 // The unauthenticated wizard returns the initial admin password, so it is
 // reachable only from the local host (or from inside the container).
-const DefaultInstallAddr = "127.0.0.1:8000"
+const DefaultInstallAddr = "127.0.0.1:8030"
 
 // InstallRequest is the payload submitted by the install form.
 // All fields are optional except AppURI; omitted fields fall back to InstallDefaults().
@@ -56,8 +56,8 @@ type InstallRequest struct {
 	AppURI string `json:"app_uri" form:"app_uri" example:"https://pay.example.com"`
 	// Bind address for the HTTP server (default: 127.0.0.1)
 	HttpBindAddr string `json:"http_bind_addr" form:"http_bind_addr" example:"127.0.0.1"`
-	// Bind port for the HTTP server (default: 8000)
-	HttpBindPort int `json:"http_bind_port" form:"http_bind_port" example:"8000"`
+	// Bind port for the HTTP server (default: 8030)
+	HttpBindPort int `json:"http_bind_port" form:"http_bind_port" example:"8030"`
 	// Runtime directory for SQLite DB and temp files (default: ./runtime)
 	RuntimeRootPath string `json:"runtime_root_path" form:"runtime_root_path" example:"./runtime"`
 	// Directory for application log files (default: ./logs)
@@ -82,7 +82,7 @@ func InstallDefaults() InstallRequest {
 		AppName:             "epusdt",
 		AppURI:              "",
 		HttpBindAddr:        "127.0.0.1",
-		HttpBindPort:        8000,
+		HttpBindPort:        8030,
 		RuntimeRootPath:     "./runtime",
 		LogSavePath:         "./logs",
 		OrderExpirationTime: 10,
@@ -159,7 +159,7 @@ func (h *installHandler) GetDefaults(c echo.Context) error {
 // minimum DB/admin state, and signals the install server to shut down so the
 // main bootstrap can proceed.
 // http_bind_addr and http_bind_port are combined as "ADDR:PORT" to produce
-// the http_listen config key (e.g. 0.0.0.0:8000).
+// the http_listen config key (e.g. 0.0.0.0:8030).
 //
 // @Summary      Install — submit configuration
 // @Description  Validates the submitted configuration, writes install=true, performs the minimum DB setup needed to ensure the default admin exists, optionally returns init_password, then rewrites install=false before shutting down the install server.
@@ -227,7 +227,7 @@ func (h *installHandler) Submit(c echo.Context) error {
 }
 
 // RunInstallServer starts the install UI and REST API on listenAddr
-// (default :8000), then blocks until installation has been finalized.
+// (default :8030), then blocks until installation has been finalized.
 // The caller should then proceed with normal app initialisation (bootstrap.InitApp).
 func RunInstallServer(listenAddr, envFilePath string, frontend http.FileSystem) error {
 	if listenAddr == "" {
@@ -445,6 +445,7 @@ log_level=info
 http_access_log=false
 sql_debug=false
 http_listen={{.HttpBindAddr}}:{{.HttpBindPort}}
+http_trusted_proxies=
 
 static_path=/static
 runtime_root_path={{.RuntimeRootPath}}

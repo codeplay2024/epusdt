@@ -14,7 +14,10 @@ command -v docker >/dev/null 2>&1 || fail "未检测到 docker，请先安装 Do
 docker compose version >/dev/null 2>&1 || fail "未检测到 docker compose 插件（需要 Docker Compose v2）。"
 
 export EPUSDT_IMAGE="${EPUSDT_IMAGE:-epusdt-local:latest}"
-export EPUSDT_PORT="${EPUSDT_PORT:-8000}"
+export EPUSDT_PORT="${EPUSDT_PORT:-8030}"
+# 容器内监听端口以 docker-compose.yaml 的 HTTP_LISTEN 为准，避免以后改端口时漏改脚本。
+CONTAINER_PORT="$(sed -n 's/.*HTTP_LISTEN:[[:space:]]*"0.0.0.0:\([0-9][0-9]*\)".*/\1/p' docker-compose.yaml | head -n 1)"
+CONTAINER_PORT="${CONTAINER_PORT:-8030}"
 
 env_file="runtime/epusdt/.env"
 
@@ -43,7 +46,13 @@ wait_for() {
     fi
     sleep 1
   done
-  [[ "${ready}" == 1 ]] || fail "${label} 60 秒内未就绪，请查看日志：docker compose logs epusdt"
+  if [[ "${ready}" != 1 ]]; then
+    echo "----- 容器状态 -----" >&2
+    compose ps >&2 || true
+    echo "----- 最近日志 -----" >&2
+    compose logs --tail 80 epusdt >&2 || true
+    fail "${label} 60 秒内未就绪"
+  fi
 }
 
 build_image() {
@@ -52,7 +61,7 @@ build_image() {
 }
 
 start_container() {
-  info "启动容器 epusdt（端口映射 ${EPUSDT_PORT} -> 8000）..."
+  info "启动容器 epusdt（仅本机 127.0.0.1:${EPUSDT_PORT}）..."
   mkdir -p runtime/epusdt
   compose up -d --no-build --pull never --force-recreate epusdt
 }
@@ -61,10 +70,11 @@ choose_action() {
   local choice="${1:-}"
   if [[ -z "${choice}" ]]; then
     [[ -t 0 ]] || fail "请传入序号，例如：bash 一键安装.sh 1"
-    echo "请选择要执行的操作："
-    echo "  1，全新安装，适合全新环境"
-    echo "  2，更新源码，适合中途更新了源码"
-    echo "  3，重启容器，适合更改了 .env"
+    # 菜单必须打到 stderr。stdout 会被 action="$(choose_action)" 收走，否则屏幕上看不到选项。
+    echo "请选择要执行的操作：" >&2
+    echo "  1，全新安装，适合全新环境" >&2
+    echo "  2，更新源码，适合中途更新了源码" >&2
+    echo "  3，重启容器，适合更改了 .env" >&2
     read -r -p "请输入序号：" choice
   fi
   case "${choice}" in
@@ -82,21 +92,21 @@ do_fresh_install() {
   start_container
 
   info "等待容器内的安装服务就绪 ..."
-  wait_for "http://127.0.0.1:8000/api/install/defaults" "安装服务"
+  wait_for "http://127.0.0.1:${CONTAINER_PORT}/api/install/defaults" "安装服务"
 
   host_port="${EPUSDT_PORT##*:}"
   app_uri="http://127.0.0.1:${host_port}"
 
   info "在容器内部提交安装配置 ..."
-  body=$(printf '{"app_uri":"%s","http_bind_addr":"0.0.0.0","http_bind_port":8000,"runtime_root_path":"/app/runtime"}' "${app_uri}")
+  body=$(printf '{"app_uri":"%s","http_bind_addr":"0.0.0.0","http_bind_port":%s,"runtime_root_path":"/app/runtime"}' "${app_uri}" "${CONTAINER_PORT}")
   response=$(in_container wget -q -T 30 -O - \
     --header 'Content-Type: application/json' \
     --post-data "${body}" \
-    http://127.0.0.1:8000/api/install) || fail "安装请求失败，请查看日志：docker compose logs epusdt"
+    "http://127.0.0.1:${CONTAINER_PORT}/api/install") || fail "安装请求失败，请查看日志：docker compose logs epusdt"
   password=$(printf '%s' "${response}" | sed -n 's/.*"init_password":"\([^"]*\)".*/\1/p')
 
   info "等待主服务启动 ..."
-  wait_for "http://127.0.0.1:8000/payments/gmpay/v1/config" "主服务"
+  wait_for "http://127.0.0.1:${CONTAINER_PORT}/payments/gmpay/v1/config" "主服务"
 
   echo
   info "安装完成。本次只会创建 1 个容器：epusdt"
@@ -112,7 +122,7 @@ do_fresh_install() {
   echo
   echo "  配置文件：${env_file}"
   echo "  如需换成域名，先改这个文件里的 app_uri，再重新运行本脚本并选 3。"
-  echo "  如果不想把 8000 端口对公网开放，可先配置反向代理，再通过域名访问。"
+  echo "  服务只监听本机 127.0.0.1:${EPUSDT_PORT}，请通过反向代理和域名访问。"
 }
 
 do_update_source() {
@@ -122,7 +132,7 @@ do_update_source() {
   start_container
 
   info "等待主服务启动 ..."
-  wait_for "http://127.0.0.1:8000/payments/gmpay/v1/config" "主服务"
+  wait_for "http://127.0.0.1:${CONTAINER_PORT}/payments/gmpay/v1/config" "主服务"
 
   echo
   info "源码已更新，容器已按新镜像重新启动。"
@@ -138,7 +148,7 @@ do_restart() {
   compose restart epusdt
 
   info "等待主服务启动 ..."
-  wait_for "http://127.0.0.1:8000/payments/gmpay/v1/config" "主服务"
+  wait_for "http://127.0.0.1:${CONTAINER_PORT}/payments/gmpay/v1/config" "主服务"
 
   echo
   info "容器已重启，新的 .env 配置已生效。"

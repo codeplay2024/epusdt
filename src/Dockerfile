@@ -22,7 +22,7 @@ RUN go build -trimpath -ldflags="-s -w" -o /out/chainscanner ./cmd/chainscanner
 
 FROM alpine:latest AS runner
 ENV TZ=Asia/Shanghai
-RUN apk --no-cache add ca-certificates tzdata
+RUN apk --no-cache add ca-certificates tzdata wget
 ARG API_RATE_URL=""
 
 WORKDIR /app
@@ -34,7 +34,8 @@ RUN if [ -n "$API_RATE_URL" ]; then \
 COPY --from=builder /app/epusdt /app/epusdt
 COPY --from=builder /out/chainscanner /app/chainscanner
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh /app/epusdt /app/chainscanner
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
+  && chmod +x /usr/local/bin/docker-entrypoint.sh /app/epusdt /app/chainscanner
 
 VOLUME ["/app/runtime"]
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

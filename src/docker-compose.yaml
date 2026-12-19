@@ -29,13 +29,14 @@ services:
     read_only: ${EPUSDT_READ_ONLY:-false}
     restart: always
     ports:
-      - "${EPUSDT_PORT:-8000}:8000"
+      # 只绑定本机，不对公网开放。以后改端口时，把两处 8030 改成同一个新端口。
+      - "127.0.0.1:${EPUSDT_PORT:-8030}:8030"
     environment:
       EPUSDT_CONFIG: "/app/runtime/.env"
       EPUSDT_INSTALL:
       CASHIER_SCRIPT_ORIGIN:
       APP_URI: "${APP_URI:-}"
-      HTTP_LISTEN: "0.0.0.0:8000"
+      HTTP_LISTEN: "0.0.0.0:8030"
       HTTP_TRUSTED_PROXIES: "${HTTP_TRUSTED_PROXIES:-}"
       CHAINSCANNER_URL:
       CHAINSCANNER_TOKEN:

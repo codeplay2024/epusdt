@@ -20,7 +20,7 @@ export async function renderInstall(root) {
     { name: 'app_uri', label: '对外访问地址', required: true, value: defaults.app_uri || location.origin, placeholder: 'https://pay.example.com', hint: '收银台链接和回调地址都基于这个地址生成。' },
     { name: 'app_name', label: '应用名称', value: defaults.app_name || 'epusdt' },
     { name: 'http_bind_addr', label: '监听地址', value: defaults.http_bind_addr || '127.0.0.1', hint: '127.0.0.1 只允许本机访问（推荐配合反向代理）；0.0.0.0 允许所有网卡访问。' },
-    { name: 'http_bind_port', label: '监听端口', type: 'number', value: defaults.http_bind_port || 8000, min: 1, max: 65535 },
+    { name: 'http_bind_port', label: '监听端口', type: 'number', value: defaults.http_bind_port || 8030, min: 1, max: 65535 },
     { name: 'runtime_root_path', label: '运行数据目录', value: defaults.runtime_root_path || './runtime' },
     { name: 'log_save_path', label: '日志目录', value: defaults.log_save_path || './logs' },
     { name: 'order_expiration_time', label: '订单有效期（分钟）', type: 'number', value: defaults.order_expiration_time || 10, min: 1 },

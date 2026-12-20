@@ -85,7 +85,13 @@ func (c *BaseAdminController) AdminListWallets(ctx echo.Context) error {
 	}
 	out := make([]WalletListItem, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, WalletListItem{WalletAddress: r, OrderCount: counts[r.Address]})
+		count := counts[r.Address]
+		if r.Source == mdb.WalletSourceRPC {
+			if err := dao.Mdb.Model(&mdb.NativeLease{}).Where("wallet_id = ?", r.ID).Count(&count).Error; err != nil {
+				return c.FailJson(ctx, err)
+			}
+		}
+		out = append(out, WalletListItem{WalletAddress: r, OrderCount: count})
 	}
 	return c.SucJson(ctx, out)
 }

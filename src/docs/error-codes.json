@@ -222,5 +222,37 @@
   "10050": {
     "http_status": 400,
     "message": "too many login attempts, try again later"
+  },
+  "10051": {
+    "http_status": 400,
+    "message": "api key asset scope is invalid"
+  },
+  "10052": {
+    "http_status": 400,
+    "message": "wallet is already bound to another api key"
+  },
+  "10053": {
+    "http_status": 400,
+    "message": "asset is not enabled for this api key"
+  },
+  "10054": {
+    "http_status": 400,
+    "message": "invalid two-factor code"
+  },
+  "10055": {
+    "http_status": 400,
+    "message": "two-factor authentication is already enabled"
+  },
+  "10056": {
+    "http_status": 400,
+    "message": "two-factor authentication is not enabled"
+  },
+  "10057": {
+    "http_status": 400,
+    "message": "two-factor setup is required"
+  },
+  "10058": {
+    "http_status": 400,
+    "message": "invalid two-factor login ticket"
   }
 }

@@ -94,6 +94,7 @@ func RegisterRouteWithScanner(e *echo.Echo, connection config.ScannerConnection)
 	// that is completed later by /pay/switch-network or routed to OkPay.
 	gmpayV1 := paymentRoute.Group("/gmpay/v1")
 	gmpayV1.POST("/order/create-transaction", comm.Ctrl.CreateTransaction, middleware.CheckApiSign())
+	gmpayV1.POST("/assets", comm.Ctrl.ListMerchantAssets, middleware.CheckApiSign())
 	gmpayV1.GET("/config", comm.Ctrl.GetPublicConfig)
 
 	// okpay v1 routes
@@ -292,6 +293,7 @@ func registerAdminRoutes(e *echo.Echo, connection config.ScannerConnection) {
 
 	// Public (no JWT)
 	adminV1.POST("/auth/login", admin.Ctrl.Login)
+	adminV1.POST("/auth/login/totp", admin.Ctrl.LoginTotp)
 	adminV1.GET("/auth/init-password-hash", admin.Ctrl.GetInitialPasswordHash)
 
 	// Authenticated
@@ -305,6 +307,9 @@ func registerAdminRoutes(e *echo.Echo, connection config.ScannerConnection) {
 	authed.POST("/auth/logout", admin.Ctrl.Logout)
 	authed.GET("/auth/me", admin.Ctrl.Me)
 	authed.POST("/auth/password", admin.Ctrl.ChangePassword)
+	authed.POST("/auth/totp/setup", admin.Ctrl.BeginTotpSetup)
+	authed.POST("/auth/totp/enable", admin.Ctrl.EnableTotp)
+	authed.POST("/auth/totp/disable", admin.Ctrl.DisableTotp)
 
 	// API key management
 	authed.GET("/api-keys", admin.Ctrl.ListApiKeys)
@@ -337,6 +342,15 @@ func registerAdminRoutes(e *echo.Echo, connection config.ScannerConnection) {
 	authed.DELETE("/chain-tokens/:id", admin.Ctrl.DeleteChainToken)
 
 	// Wallet (address) management
+	authed.GET("/native-precision/:symbol", admin.Ctrl.QuotePlaces)
+	authed.POST("/native-precision/:symbol", admin.Ctrl.QuotePlaces)
+	authed.GET("/native-windows", admin.Ctrl.NativeWindows)
+	authed.POST("/native-windows", admin.Ctrl.NativeWindows)
+	authed.GET("/wallet-control/:symbol", admin.Ctrl.ManagedWallet)
+	authed.POST("/wallet-control/:symbol/:action", admin.Ctrl.ManagedWallet)
+	authed.GET("/native-wallet/:symbol", admin.Ctrl.WalletConfig)
+	authed.POST("/native-wallet/:symbol", admin.Ctrl.SaveWalletConfig)
+	authed.POST("/native-source/:symbol", admin.Ctrl.AddWalletSource)
 	authed.GET("/wallets", admin.Ctrl.AdminListWallets)
 	authed.POST("/wallets", admin.Ctrl.AdminAddWallet)
 	authed.GET("/wallets/:id", admin.Ctrl.AdminGetWallet)

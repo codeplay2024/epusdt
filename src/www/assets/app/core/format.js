@@ -52,6 +52,8 @@ export const ORDER_STATUS = {
 
 export const NETWORK_NAMES = {
   tron: 'TRON',
+  litecoin: 'Litecoin',
+  monero: 'Monero',
   ethereum: 'Ethereum',
   binance: 'BNB Smart Chain',
   bsc: 'BNB Smart Chain',

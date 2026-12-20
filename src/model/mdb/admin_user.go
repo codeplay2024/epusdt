@@ -12,8 +12,12 @@ type AdminUser struct {
 	PasswordHash   string `gorm:"column:password_hash;size:255" json:"-"`
 	SessionVersion uint64 `gorm:"column:session_version;not null;default:0" json:"-"`
 	// 状态 1=启用 2=禁用
-	Status      int         `gorm:"column:status;default:1" json:"status" enums:"1,2" example:"1"`
-	LastLoginAt carbon.Time `gorm:"column:last_login_at" json:"last_login_at" example:"2026-04-16 12:00:00"`
+	Status       int         `gorm:"column:status;default:1" json:"status" enums:"1,2" example:"1"`
+	LastLoginAt  carbon.Time `gorm:"column:last_login_at" json:"last_login_at" example:"2026-04-16 12:00:00"`
+	TotpEnabled  bool        `gorm:"column:totp_enabled;not null;default:false" json:"totp_enabled" example:"false"`
+	TotpSecret   string      `gorm:"column:totp_secret;size:255" json:"-"`
+	TotpPending  string      `gorm:"column:totp_pending;size:255" json:"-"`
+	TotpLastStep int64       `gorm:"column:totp_last_step;not null;default:0" json:"-"`
 	BaseModel
 }
 

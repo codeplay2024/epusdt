@@ -252,7 +252,7 @@ func GetPendingCallbackOrders(maxRetry int, limit int) ([]PendingCallbackOrder, 
 	var orders []PendingCallbackOrder
 	query := dao.Mdb.Model(&mdb.Orders{}).
 		Select("trade_id", "callback_num", "callback_confirm", "updated_at").
-		Where("callback_num <= ?", maxRetry).
+		Where("COALESCE(callback_version,1) <> 4").Where("callback_num <= ?", maxRetry).
 		Where("callback_confirm = ?", mdb.CallBackConfirmNo).
 		Where("status = ?", mdb.StatusPaySuccess).
 		Order("updated_at asc")
@@ -273,7 +273,7 @@ func GetPendingCallbackOrdersDue(maxRetry int, limit int, now time.Time, retryBa
 	var orders []PendingCallbackOrder
 	query := dao.Mdb.Model(&mdb.Orders{}).
 		Select("trade_id", "callback_num", "callback_confirm", "updated_at").
-		Where("callback_num <= ?", maxRetry).
+		Where("COALESCE(callback_version,1) <> 4").Where("callback_num <= ?", maxRetry).
 		Where("callback_confirm = ?", mdb.CallBackConfirmNo).
 		Where("status = ?", mdb.StatusPaySuccess)
 
@@ -326,7 +326,7 @@ func UpdateOrderIsExpirationById(id uint64, expirationCutoff time.Time) (bool, e
 	result := dao.Mdb.Model(mdb.Orders{}).
 		Where("id = ?", id).
 		Where("status IN ?", []int{mdb.StatusWaitPay, mdb.StatusWaitSelect}).
-		Where(orderCreatedAtUTCExpr+" <= ?", orderTimeUTC(expirationCutoff)).
+		Where(ExpiryPredicate, time.Now().Unix(), orderTimeUTC(expirationCutoff), []string{mdb.NetworkLitecoin, mdb.NetworkMonero}, time.Now().Unix()).
 		Update("status", mdb.StatusExpired)
 	return result.RowsAffected > 0, result.Error
 }
@@ -581,6 +581,14 @@ func refreshOrderExpirationWithTransaction(tx *gorm.DB, tradeID string, updates 
 		return false, err
 	}
 	now := time.Now()
+	if mdb.SingleUse(order.Network) {
+		// Selecting a cashier option cannot renew the immutable lease.
+		deadline := order.CreateResponseExpiresAt
+		if deadline == 0 {
+			deadline = order.CreatedAt.StdTime().Add(config.GetOrderExpirationTimeDuration()).Unix()
+		}
+		return order.Status == mdb.StatusWaitPay && now.Unix() < deadline, nil
+	}
 	utcNow := now.UTC()
 	expiration := config.GetOrderExpirationTimeDuration()
 	if order.ID == 0 ||
@@ -835,3 +843,5 @@ func BusyReceivingAddressSet(network string) (map[string]struct{}, error) {
 	}
 	return busy, nil
 }
+
+var ExpiryPredicate = "((callback_version IN (3,4) AND CASE WHEN native_seen_at>0 THEN confirm_until ELSE create_response_expires_at END <= ?) OR (COALESCE(callback_version,1) NOT IN (3,4) AND " + orderCreatedAtUTCExpr + " <= ? AND (COALESCE(network,'') NOT IN ? OR COALESCE(create_response_expires_at,0) <= ?)))"

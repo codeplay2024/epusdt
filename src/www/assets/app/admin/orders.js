@@ -7,6 +7,7 @@ const toUnix = (value) => (value ? Math.floor(new Date(value).getTime() / 1000) 
 
 export default async function render(el) {
   const initial = new URLSearchParams(location.search);
+  const paymentState = o => o.status===1 && o.native_seen_at>0 ? statusBadge(5) : statusBadge(o.status);
   const filters = { keyword: initial.get('keyword') || '', network: '', token: '', address: '', status: '', start: '', end: '' };
   let page = 1;
   const pageSize = 20;
@@ -56,11 +57,11 @@ export default async function render(el) {
           { title: '订单号', render: (o) => h('a', { href: '#', class: 'mono', on: { click: (e) => { e.preventDefault(); openDetail(o.trade_id); } } }, o.trade_id) },
           { title: '商户订单号', render: (o) => h('span', { class: 'mono', title: o.order_id }, shortText(o.order_id, 12, 6)) },
           { title: '订单金额', render: (o) => `${o.amount} ${o.currency || ''}`, class: 'nowrap' },
-          { title: '实付', render: (o) => (o.actual_amount ? `${o.actual_amount} ${o.token}` : '-'), class: 'nowrap' },
+          { title: '实付', render: (o) => (o.actual_amount ? `${o.native_received || o.actual_amount} ${o.token}` : '-'), class: 'nowrap' },
           { title: '网络', render: (o) => (o.network ? networkName(o.network) : '-') },
           { title: '收款地址', render: (o) => h('span', { class: 'mono', title: o.receive_address }, shortText(o.receive_address)) },
-          { title: '状态', render: (o) => statusBadge(o.status) },
-          { title: '回调', render: (o) => (o.status === 2 ? (o.callback_confirm === 1 ? '已成功' : `未成功（${o.callback_num} 次）`) : '-'), class: 'nowrap' },
+          { title: '状态', render: paymentState },
+          { title: '回调', render: (o) => ((o.status === 2 || (o.status === 3 && o.reliable_delivery)) ? (o.callback_confirm === 1 ? '已成功' : `未成功（${o.callback_num} 次）`) : '-'), class: 'nowrap' },
           { title: '创建时间', render: (o) => fmtTime(o.created_at), class: 'nowrap' },
         ], data.list),
         pager({ page: data.page, pageSize: data.page_size, total: data.total }, (p) => { page = p; load(); }),
@@ -83,9 +84,16 @@ export default async function render(el) {
     const details = (o) => h('dl', { class: 'kv' },
       row('订单号', mono(o.trade_id)),
       row('商户订单号', mono(o.order_id)),
-      row('状态', statusBadge(o.status)),
+      row('状态', paymentState(o)),
+      ...(o.confirm_until ? [
+        row('付款截止',new Date(o.expiration_time_seconds*1000).toLocaleString()),
+        row('首次检测到上链',o.native_seen_at?new Date(o.native_seen_at*1000).toLocaleString():'—'),
+        row('确认截止',new Date(o.confirm_until*1000).toLocaleString()),
+        row('确认完成',o.native_confirmed_at?new Date(o.native_confirmed_at*1000).toLocaleString():'—'),
+      ]:[]),
       row('订单金额', `${o.amount} ${o.currency || ''}`),
-      row('实付金额', o.actual_amount ? `${o.actual_amount} ${o.token}` : '-'),
+      row(o.native_received ? '订单应付' : '实付金额', o.actual_amount ? `${o.actual_amount} ${o.token}` : '-'),
+      o.native_received ? row('链上实收', o.native_received + ' ' + o.token) : null,
       row('网络', o.network ? networkName(o.network) : '-'),
       row('支付方式', o.pay_provider),
       row('收款地址', mono(o.receive_address)),
@@ -150,11 +158,11 @@ export default async function render(el) {
         subs.length
           ? h('div', { class: 'stack' }, h('h4', null, `支付尝试（${subs.length}）`), table([
             { title: '订单号', render: (o) => h('span', { class: 'mono' }, o.trade_id) },
-            { title: '实付', render: (o) => (o.actual_amount ? `${o.actual_amount} ${o.token}` : '-') },
+            { title: '实付', render: (o) => (o.actual_amount ? `${o.native_received || o.actual_amount} ${o.token}` : '-') },
             { title: '网络', render: (o) => networkName(o.network) },
             { title: '收款地址', render: (o) => h('span', { class: 'mono', title: o.receive_address }, shortText(o.receive_address)) },
             { title: '交易哈希', render: (o) => h('span', { class: 'mono', title: o.block_transaction_id }, shortText(o.block_transaction_id) || '-') },
-            { title: '状态', render: (o) => statusBadge(o.status) },
+            { title: '状态', render: paymentState },
           ], subs))
           : null,
       ],

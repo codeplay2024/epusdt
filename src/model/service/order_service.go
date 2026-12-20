@@ -42,6 +42,7 @@ const (
 var (
 	gCreateTransactionLock sync.Mutex
 	gOrderProcessingLock   sync.Mutex
+	nativeAllocation       [2]sync.Mutex
 	lastSequentialWalletID sync.Map
 )
 
@@ -81,6 +82,17 @@ func normalizeOrderAddressByNetwork(network, address string) string {
 	}
 }
 
+func ensureApiKeyAsset(apiKeyID uint64, network, token string) error {
+	allowed, err := data.ApiKeyAllowsAsset(apiKeyID, network, token)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return constant.ApiKeyAssetDeniedErr
+	}
+	return nil
+}
+
 func ensureEnabledOrderAsset(network, token string) (*mdb.ChainToken, error) {
 	tokenRow, err := data.GetEnabledChainTokenBySymbol(network, token)
 	if err != nil {
@@ -116,8 +128,8 @@ func buildCreateTransactionResponse(order *mdb.Orders) *response.CreateTransacti
 		ReceiveAddress: order.ReceiveAddress,
 		Token:          order.Token,
 		Status:         order.Status,
-		ExpirationTime: expirationTime,
-		PaymentUrl:     fmt.Sprintf("%s/pay/checkout-counter/%s", config.GetAppUri(), order.TradeId),
+		ExpirationTime: expirationTime, ConfirmUntil: order.ConfirmUntil, Reliable: order.CallbackVersion == 4,
+		PaymentUrl: fmt.Sprintf("%s/pay/checkout-counter/%s", config.GetAppUri(), order.TradeId),
 	}
 }
 
@@ -130,6 +142,11 @@ func gmpayCreateRequestHash(order *mdb.Orders, requestedAmount float64) string {
 	fields := []string{
 		order.OrderId, order.Currency, strconv.FormatFloat(requestedAmount, 'g', -1, 64),
 		order.Token, order.Network, order.NotifyUrl, order.RedirectUrl, order.Name,
+	}
+	if order.CallbackVersion == 4 {
+		fields = append(fields, "callback_version=4")
+	} else if order.CallbackVersion == 3 {
+		fields = append(fields, "callback_version=3")
 	}
 	if order.CallbackVersion == 2 {
 		fields = append(fields, "callback_version=2")
@@ -181,7 +198,18 @@ func insertMerchantOrder(tx *gorm.DB, order *mdb.Orders, key *mdb.ApiKey) error 
 	if order.CreateRequestHash != "" {
 		now := carbon.Now()
 		order.CreatedAt = *carbon.NewTime(now)
-		order.CreateResponseExpiresAt = now.AddMinutes(config.GetOrderExpirationTime()).Timestamp()
+		minutes := config.GetOrderExpirationTime()
+		if order.CallbackVersion == 3 || order.CallbackVersion == 4 {
+			pay, wait := order.WindowPayment, order.WindowWait
+			if pay < 30 || pay > 1440 || wait < 30 || wait > 1440 {
+				return errNative
+			}
+			minutes = pay
+			order.ConfirmUntil = now.AddMinutes(pay + wait).Timestamp()
+		} else if mdb.SingleUse(order.Network) {
+			minutes = max(minutes, 60)
+		}
+		order.CreateResponseExpiresAt = now.AddMinutes(minutes).Timestamp()
 	}
 	return data.CreateOrderWithTransaction(tx, order)
 }
@@ -234,7 +262,11 @@ func CreateTransaction(req *request.CreateTransactionRequest, apiKey *mdb.ApiKey
 	if callbackVersion == 0 {
 		callbackVersion = 1
 	}
-	if callbackVersion != 1 && (callbackVersion != 2 || paymentType != mdb.PaymentTypeGmpay) {
+	if callbackVersion == 3 || callbackVersion == 4 {
+		if !mdb.SingleUse(network) || paymentType != mdb.PaymentTypeGmpay || apiKeyID(apiKey) == 0 {
+			return nil, constant.ParamsMarshalErr
+		}
+	} else if callbackVersion != 1 && (callbackVersion != 2 || paymentType != mdb.PaymentTypeGmpay) {
 		return nil, constant.ParamsMarshalErr
 	}
 	epayType := ""
@@ -253,9 +285,14 @@ func CreateTransaction(req *request.CreateTransactionRequest, apiKey *mdb.ApiKey
 		return nil, constant.NotifyURLErr
 	}
 
-	gCreateTransactionLock.Lock()
-	defer gCreateTransactionLock.Unlock()
-
+	allocationLock := &gCreateTransactionLock
+	if network == mdb.NetworkLitecoin {
+		allocationLock = &nativeAllocation[0]
+	} else if network == mdb.NetworkMonero {
+		allocationLock = &nativeAllocation[1]
+	}
+	allocationLock.Lock()
+	defer allocationLock.Unlock()
 	amountPrecision := data.GetAmountPrecision()
 	payAmount := math.MustParsePrecFloat64(req.Amount, amountPrecision)
 	order := &mdb.Orders{
@@ -315,13 +352,16 @@ func CreateTransaction(req *request.CreateTransactionRequest, apiKey *mdb.ApiKey
 	if _, err = ensureEnabledOrderAsset(network, token); err != nil {
 		return nil, err
 	}
+	if err = ensureApiKeyAsset(apiKeyID(apiKey), network, token); err != nil {
+		return nil, err
+	}
 
 	decimalTokenAmount, err := OnChainTokenAmount(payAmount, currency, token)
 	if err != nil {
 		return nil, err
 	}
 
-	walletAddress, err := data.GetAvailableWalletAddressByNetwork(network)
+	walletAddress, err := data.WalletsForApiKey(apiKeyID(apiKey), network)
 	if err != nil {
 		return nil, err
 	}
@@ -329,8 +369,21 @@ func CreateTransaction(req *request.CreateTransactionRequest, apiKey *mdb.ApiKey
 		return nil, constant.NotAvailableWalletAddress
 	}
 
+	if order.CallbackVersion == 3 || order.CallbackVersion == 4 {
+		w, err := ReadWindows()
+		if err != nil {
+			return nil, err
+		}
+		order.WindowPayment, order.WindowWait = w.LTC, w.LTCWait
+		if order.Network == mdb.NetworkMonero {
+			order.WindowPayment, order.WindowWait = w.XMR, w.XMRWait
+		}
+	}
 	tradeID := GenerateCode()
 	amount := math.MustParsePrecFloat64(decimalTokenAmount.InexactFloat64(), amountPrecision)
+	if mdb.SingleUse(network) {
+		amount = decimalTokenAmount.InexactFloat64()
+	}
 	wallet, err := reserveAvailableWalletAndAmount(tradeID, network, token, amount, walletAddress)
 	if err != nil {
 		return nil, err
@@ -344,7 +397,7 @@ func CreateTransaction(req *request.CreateTransactionRequest, apiKey *mdb.ApiKey
 	order.ActualAmount = wallet.amount
 	order.ReceiveAddress = wallet.Address
 	order.Status = mdb.StatusWaitPay
-	if err = data.WithReceivingWallet(wallet.ID, func(tx *gorm.DB) error {
+	if err = wallet.commit(func(tx *gorm.DB) error {
 		return insertMerchantOrder(tx, order, apiKey)
 	}); err != nil {
 		_ = data.UnLockTransactionByTradeId(tradeID)
@@ -360,6 +413,9 @@ func OrderProcessing(req *request.OrderProcessingRequest) error {
 }
 
 func orderProcessingWithAllowedStatuses(req *request.OrderProcessingRequest, allowed []int) error {
+	return processWithProof(req, allowed, nil)
+}
+func processWithProof(req *request.OrderProcessingRequest, allowed []int, proof *mdb.NativeReceipt) error {
 	gOrderProcessingLock.Lock()
 	defer gOrderProcessingLock.Unlock()
 	var release []mdb.Orders
@@ -378,6 +434,9 @@ func orderProcessingWithAllowedStatuses(req *request.OrderProcessingRequest, all
 			return err
 		}
 
+		if err := recordNative(tx, order, req.BlockTransactionId, proof); err != nil {
+			return err
+		}
 		existing, err := data.GetOrderByBlockIdWithTransaction(tx, req.BlockTransactionId)
 		if err != nil {
 			return err
@@ -460,6 +519,7 @@ var shuffleWalletAddresses = shuffleWalletAddressesRandom
 
 type walletReservation struct {
 	mdb.WalletAddress
+	lease        *mdb.NativeLease
 	amount       float64
 	releaseWatch func()
 }
@@ -551,6 +611,9 @@ func reserveAvailableWalletAndAmount(tradeID string, network string, token strin
 		return walletReservation{}, err
 	}
 	walletAddress = arranged
+	if mdb.SingleUse(network) {
+		return reserveNative(tradeID, network, token, amount, arranged)
+	}
 
 	tryLockWalletFunc := func(targetAmount float64) (walletReservation, error) {
 		for _, address := range walletAddress {
@@ -683,6 +746,9 @@ func SubmitCashierManualPayment(tradeId, blockTransactionId string) (*response.M
 }
 
 func submitManualPaymentForOrder(order *mdb.Orders, blockTransactionId string, allowedStatuses []int) (*response.ManualPaymentResponse, error) {
+	if order != nil && mdb.SingleUse(order.Network) {
+		return nil, constant.ManualPaymentVerifyErr
+	}
 	blockTransactionId = strings.TrimSpace(blockTransactionId)
 	if err := validateManualPaymentOrderWithStatuses(order, allowedStatuses); err != nil {
 		return nil, err
@@ -750,7 +816,7 @@ func isOnChainOrder(payProvider string) bool {
 
 func hasTransactionLock(order *mdb.Orders) bool {
 	return order != nil &&
-		isOnChainOrder(order.PayProvider) &&
+		!mdb.SingleUse(order.Network) && isOnChainOrder(order.PayProvider) &&
 		strings.TrimSpace(order.Network) != "" &&
 		strings.TrimSpace(order.ReceiveAddress) != "" &&
 		strings.TrimSpace(order.Token) != "" &&
@@ -776,6 +842,9 @@ func SwitchNetwork(req *request.SwitchNetworkRequest) (*response.CheckoutCounter
 	}
 	if parent.ID <= 0 {
 		return nil, constant.OrderNotExists
+	}
+	if parent.CallbackVersion == 3 || parent.CallbackVersion == 4 {
+		return nil, constant.CannotSwitchSubOrder
 	}
 	if parent.ParentTradeId != "" {
 		return nil, constant.CannotSwitchSubOrder
@@ -834,6 +903,9 @@ func SwitchNetwork(req *request.SwitchNetworkRequest) (*response.CheckoutCounter
 	if _, err = ensureEnabledOrderAsset(network, token); err != nil {
 		return nil, err
 	}
+	if err = ensureApiKeyAsset(parent.ApiKeyID, network, token); err != nil {
+		return nil, err
+	}
 
 	// 6. Calculate amount for the new network
 	decimalTokenAmount, err := OnChainTokenAmount(parent.Amount, parent.Currency, token)
@@ -842,7 +914,7 @@ func SwitchNetwork(req *request.SwitchNetworkRequest) (*response.CheckoutCounter
 	}
 
 	// 7. Find and lock wallet
-	walletAddress, err := data.GetAvailableWalletAddressByNetwork(network)
+	walletAddress, err := data.WalletsForApiKey(parent.ApiKeyID, network)
 	if err != nil {
 		return nil, err
 	}
@@ -852,6 +924,9 @@ func SwitchNetwork(req *request.SwitchNetworkRequest) (*response.CheckoutCounter
 
 	subTradeID := GenerateCode()
 	amount := math.MustParsePrecFloat64(decimalTokenAmount.InexactFloat64(), data.GetAmountPrecision())
+	if mdb.SingleUse(network) {
+		amount = decimalTokenAmount.InexactFloat64()
+	}
 	wallet, err := reserveAvailableWalletAndAmount(subTradeID, network, token, amount, walletAddress)
 	if err != nil {
 		return nil, err
@@ -884,7 +959,7 @@ func SwitchNetwork(req *request.SwitchNetworkRequest) (*response.CheckoutCounter
 
 		CallbackSigningKeyID: parent.CallbackSigningKeyID,
 	}
-	if err = data.WithReceivingWallet(wallet.ID, func(tx *gorm.DB) error {
+	if err = wallet.commit(func(tx *gorm.DB) error {
 		if err := data.CreateOrderWithTransaction(tx, subOrder); err != nil {
 			return err
 		}
@@ -904,13 +979,16 @@ func completeWaitSelectOrder(parent *mdb.Orders, token string, network string) (
 	if _, err := ensureEnabledOrderAsset(network, token); err != nil {
 		return nil, err
 	}
+	if err := ensureApiKeyAsset(parent.ApiKeyID, network, token); err != nil {
+		return nil, err
+	}
 
 	decimalTokenAmount, err := OnChainTokenAmount(parent.Amount, parent.Currency, token)
 	if err != nil {
 		return nil, err
 	}
 
-	walletAddress, err := data.GetAvailableWalletAddressByNetwork(network)
+	walletAddress, err := data.WalletsForApiKey(parent.ApiKeyID, network)
 	if err != nil {
 		return nil, err
 	}
@@ -919,6 +997,9 @@ func completeWaitSelectOrder(parent *mdb.Orders, token string, network string) (
 	}
 
 	amount := math.MustParsePrecFloat64(decimalTokenAmount.InexactFloat64(), data.GetAmountPrecision())
+	if mdb.SingleUse(network) {
+		amount = decimalTokenAmount.InexactFloat64()
+	}
 	wallet, err := reserveAvailableWalletAndAmount(parent.TradeId, network, token, amount, walletAddress)
 	if err != nil {
 		return nil, err
@@ -928,7 +1009,7 @@ func completeWaitSelectOrder(parent *mdb.Orders, token string, network string) (
 		return nil, constant.NotAvailableAmountErr
 	}
 
-	err = data.WithReceivingWallet(wallet.ID, func(tx *gorm.DB) error {
+	err = wallet.commit(func(tx *gorm.DB) error {
 		updated, err := data.CompleteWaitSelectOrderWithTransaction(tx, parent.TradeId, network, token, wallet.Address, wallet.amount)
 		if err == nil && !updated {
 			return constant.OrderStatusConflict
@@ -962,7 +1043,7 @@ func buildCheckoutResponse(order *mdb.Orders) *response.CheckoutCounterResponse 
 		Network:         order.Network,
 		Status:          order.Status,
 		PaymentType:     strings.ToLower(paymentType),
-		ExpirationTime:  order.CreatedAt.AddMinutes(config.GetOrderExpirationTime()).TimestampMilli(),
+		ExpirationTime:  checkoutDeadline(order),
 		RedirectUrl:     buildPublicRedirectURL(order),
 		MerchantHomeURL: epayMerchantHome(order),
 		CreatedAt:       order.CreatedAt.TimestampMilli(),
@@ -1050,6 +1131,9 @@ func completeWaitSelectOkPayOrder(parent *mdb.Orders, token string) (*response.C
 }
 
 func switchToOkPay(parent *mdb.Orders, token string) (*response.CheckoutCounterResponse, error) {
+	if err := ensureApiKeyAsset(parent.ApiKeyID, mdb.PaymentProviderOkPay, token); err != nil {
+		return nil, err
+	}
 	if !data.GetOkPayEnabled() {
 		return nil, constant.PaymentProviderNotEnabled
 	}
@@ -1293,6 +1377,9 @@ func completeWaitSelectXLayerOrder(parent *mdb.Orders, token string) (*response.
 
 func switchToXLayer(parent *mdb.Orders, token string) (*response.CheckoutCounterResponse, error) {
 	token = normalizeXLayerToken(token)
+	if err := ensureApiKeyAsset(parent.ApiKeyID, mdb.PaymentProviderXLayer, token); err != nil {
+		return nil, err
+	}
 	if !data.GetXLayerEnabled() {
 		return nil, constant.PaymentProviderNotEnabled
 	}

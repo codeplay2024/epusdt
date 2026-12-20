@@ -19,6 +19,9 @@ import (
 func Start() (config.ScannerConnection, func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
+	for _, network := range []string{"litecoin", "monero"} {
+		workers.Go(func() { service.RunNativePayments(ctx, network) })
+	}
 	stopDiagnostics, diagErr := diagnostics.Start(context.Background(), filepath.Join(config.RuntimePath, "diagnostics"), func() bool { return data.GetSettingBool(mdb.SettingKeyDetailedDiagnostics, true) })
 	if diagErr != nil {
 		log.Sugar.Error("[diagnostics] unable to open support log store")

@@ -36,11 +36,15 @@ func migrateTables() error {
 		model interface{}
 	}{
 		{"Orders", &mdb.Orders{}},
+		{"NativeLease", &mdb.NativeLease{}}, {"NativeReceipt", &mdb.NativeReceipt{}},
 		{"PaymentConfirmation", &mdb.PaymentConfirmation{}},
 		{"WalletAddress", &mdb.WalletAddress{}},
 		{"AdminUser", &mdb.AdminUser{}},
 		{"AdminLoginTicket", &mdb.AdminLoginTicket{}},
+		{"AdminTotpTicket", &mdb.AdminTotpTicket{}},
 		{"ApiKey", &mdb.ApiKey{}},
+		{"ApiKeyWallet", &mdb.ApiKeyWallet{}},
+		{"ApiKeyAsset", &mdb.ApiKeyAsset{}},
 		{"CallbackSigningKey", &mdb.CallbackSigningKey{}},
 		{"Setting", &mdb.Setting{}},
 		{"RateCache", &mdb.RateCache{}},
@@ -60,7 +64,24 @@ func migrateTables() error {
 	if err := backfillCallbackSigningKeys(Mdb); err != nil {
 		return fmt.Errorf("backfill callback signing keys: %w", err)
 	}
+	if err := Mdb.Model(&mdb.ApiKey{}).Where("asset_scope = '' OR asset_scope IS NULL").Update("asset_scope", mdb.ApiKeyScopeAll).Error; err != nil {
+		return fmt.Errorf("backfill api key scope: %w", err)
+	}
 	seedChains()
+	// Explicit false via maps avoids GORM's default:true. Never overwrite admin choices.
+	for _, n := range []struct {
+		network, name, coin string
+		digits, confirm     int
+	}{
+		{mdb.NetworkLitecoin, "Litecoin", "LTC", 8, 6}, {mdb.NetworkMonero, "Monero", "XMR", 12, 10},
+	} {
+		if err := Mdb.Model(&mdb.Chain{}).Clauses(clause.OnConflict{DoNothing: true}).Create(map[string]any{"network": n.network, "display_name": n.name, "enabled": false, "min_confirmations": n.confirm, "scan_interval_sec": 20}).Error; err != nil {
+			return err
+		}
+		if err := Mdb.Model(&mdb.ChainToken{}).Clauses(clause.OnConflict{DoNothing: true}).Create(map[string]any{"network": n.network, "symbol": n.coin, "contract_address": "", "decimals": n.digits, "enabled": false}).Error; err != nil {
+			return err
+		}
+	}
 	backfillRpcNodePurpose()
 	seedChainTokens()
 	seedDefaultSettings()

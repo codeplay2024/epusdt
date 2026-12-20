@@ -76,7 +76,7 @@ func processExpiredOrders() {
 			return dao.Mdb.Model(&mdb.Orders{}).
 				Select("id", "trade_id", "parent_trade_id", "order_id", "status", "network", "receive_address", "token", "actual_amount", "pay_provider").
 				Where("status IN ?", []int{mdb.StatusWaitPay, mdb.StatusWaitSelect}).
-				Where(data.SQLiteTimestampUTCExpr("created_at")+" <= ?", expirationCutoff.UTC().Format("2006-01-02 15:04:05")).
+				Where(data.ExpiryPredicate, time.Now().Unix(), expirationCutoff.UTC().Format("2006-01-02 15:04:05"), []string{mdb.NetworkLitecoin, mdb.NetworkMonero}, time.Now().Unix()).
 				Order("id asc").
 				Limit(batchSize).
 				Find(&orders).Error
@@ -122,6 +122,8 @@ func processExpiredOrders() {
 }
 
 func dispatchPendingCallbacks() {
+	dispatchNativeResults()
+	dispatchObserved()
 	maxRetry := config.GetOrderNoticeMaxRetry()
 	var orders []data.PendingCallbackOrder
 	err := withSQLiteBusyRetry(func() error {
@@ -240,6 +242,51 @@ func sendOrderCallback(order *mdb.Orders) error {
 			BlockTransactionId: settled.BlockTransactionId,
 			Status:             mdb.StatusPaySuccess,
 		}
+		if order.CallbackVersion == 4 && order.Status == mdb.StatusExpired {
+			if settled != order || !mdb.SingleUse(order.Network) || order.NativeConfirmedAt != 0 || order.CreateResponseExpiresAt <= 0 || order.ConfirmUntil <= order.CreateResponseExpiresAt {
+				return errors.New("invalid native expiry")
+			}
+			orderResp.Network = order.Network
+			orderResp.Status = mdb.StatusExpired
+			orderResp.BlockTransactionId = ""
+			orderResp.PayUntil = order.CreateResponseExpiresAt
+			orderResp.ConfirmUntil = order.ConfirmUntil
+			orderResp.EventAt = order.CreateResponseExpiresAt
+			if order.NativeSeenAt > 0 {
+				orderResp.EventAt = order.ConfirmUntil
+			}
+			if time.Now().Unix() < orderResp.EventAt {
+				return errors.New("premature expiration")
+			}
+		} else if order.CallbackVersion == 3 || order.CallbackVersion == 4 {
+			if settled != order || !mdb.SingleUse(order.Network) || order.NativeSeenAt <= 0 || order.NativeSeenAt >= order.CreateResponseExpiresAt || order.ConfirmUntil <= order.CreateResponseExpiresAt || order.NativeSeenHash == "" {
+				return errors.New("missing timed transfer")
+			}
+			orderResp.Network = order.Network
+			orderResp.PayUntil = order.CreateResponseExpiresAt
+			orderResp.ConfirmUntil = order.ConfirmUntil
+			orderResp.SeenAt = order.NativeSeenAt
+			if order.CallbackVersion == 4 {
+				orderResp.EventAt = order.NativeSeenAt
+				if order.Status == mdb.StatusPaySuccess {
+					if order.NativeConfirmedAt < order.NativeSeenAt || order.NativeConfirmedAt >= order.ConfirmUntil {
+						return errors.New("missing native confirmation time")
+					}
+					orderResp.EventAt = order.NativeConfirmedAt
+				}
+			}
+			switch order.Status {
+			case mdb.StatusWaitPay:
+				orderResp.Status = mdb.StatusConfirming
+				orderResp.BlockTransactionId = order.NativeSeenHash
+			case mdb.StatusPaySuccess:
+				if order.NativeSeenHash != order.BlockTransactionId {
+					return errors.New("transfer mismatch")
+				}
+			default:
+				return errors.New("inactive transfer")
+			}
+		}
 		if order.CallbackVersion == 2 {
 			orderResp.Network = settled.Network
 		}
@@ -341,4 +388,70 @@ func callbackRetryDelay(attempts int) time.Duration {
 		return maxDelay
 	}
 	return delay
+}
+
+// Observation notices never consume the success callback retry budget.
+var observationSlots = make(chan struct{}, 4)
+
+func dispatchObserved() {
+	now := time.Now().Unix()
+	var orders []mdb.Orders
+	if dao.Mdb.Where("callback_version IN (3,4) AND status=? AND native_seen_at>0 AND native_ack=? AND native_retry_at<=? AND CASE WHEN callback_version=4 THEN confirm_until ELSE create_response_expires_at END >?", mdb.StatusWaitPay, false, now, now).Order("native_retry_at, id").Limit(cap(observationSlots)).Find(&orders).Error != nil {
+		return
+	}
+	for _, o := range orders {
+		select {
+		case observationSlots <- struct{}{}:
+		default:
+			return
+		}
+		go func(order mdb.Orders) {
+			defer func() { <-observationSlots }()
+			q := dao.Mdb.Model(&mdb.Orders{}).Where("id=? AND status=? AND native_ack=? AND native_retry_at<=?", order.ID, mdb.StatusWaitPay, false, now).Update("native_retry_at", now+30)
+			if q.Error != nil || q.RowsAffected != 1 {
+				return
+			}
+			if sendOrderCallback(&order) == nil {
+				dao.Mdb.Model(&mdb.Orders{}).Where("id=? AND native_seen_hash=?", order.ID, order.NativeSeenHash).Update("native_ack", true)
+			}
+		}(o)
+	}
+}
+
+// A committed v4 result is itself the outbox. Restarting does not lose retries.
+// Keep separate slots and due times so slow receivers cannot starve other channels.
+var resultSlots = make(chan struct{}, 8)
+
+func dispatchNativeResults() {
+	now := time.Now().Unix()
+	var orders []mdb.Orders
+	if err := dao.Mdb.Where("callback_version=4 AND callback_confirm=? AND status IN ? AND native_delivery_at<=?", mdb.CallBackConfirmNo, []int{mdb.StatusPaySuccess, mdb.StatusExpired}, now).Order("native_delivery_at,id").Limit(cap(resultSlots)).Find(&orders).Error; err != nil {
+		log.Sugar.Errorf("[native] delivery lookup failed: %v", err)
+		return
+	}
+	for _, o := range orders {
+		select {
+		case resultSlots <- struct{}{}:
+		default:
+			return
+		}
+		go func(item mdb.Orders) {
+			defer func() { <-resultSlots }()
+			safeRun("native_result", func() {
+				delay := min(300, 10<<min(5, max(0, item.CallbackNum)))
+				res := dao.Mdb.Model(&mdb.Orders{}).Where("id=? AND status=? AND callback_confirm=? AND native_delivery_at<=?", item.ID, item.Status, mdb.CallBackConfirmNo, now).UpdateColumn("native_delivery_at", now+int64(delay))
+				if res.Error != nil || res.RowsAffected != 1 {
+					return
+				}
+				if err := sendOrderCallback(&item); err == nil {
+					item.CallBackConfirm = mdb.CallBackConfirmOk
+				} else if item.CallbackNum%12 == 0 {
+					log.Sugar.Warnf("[native] unacknowledged result order=%d attempts=%d", item.ID, item.CallbackNum+1)
+				}
+				if err := data.SaveCallBackOrdersResp(&item); err != nil {
+					log.Sugar.Warnf("[native] delivery acknowledgement failed order=%d", item.ID)
+				}
+			})
+		}(o)
+	}
 }

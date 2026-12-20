@@ -21,7 +21,7 @@ CONTAINER_PORT="${CONTAINER_PORT:-8030}"
 
 env_file="runtime/epusdt/.env"
 
-compose() { docker compose "$@"; }
+source deploy/install.sh
 in_container() { compose exec -T epusdt "$@"; }
 
 already_installed() {
@@ -57,13 +57,13 @@ wait_for() {
 
 build_image() {
   info "使用本地源码构建镜像 ${EPUSDT_IMAGE} ..."
-  compose build epusdt
+  compose build
 }
 
 start_container() {
   info "启动容器 epusdt（仅本机 127.0.0.1:${EPUSDT_PORT}）..."
   mkdir -p runtime/epusdt
-  compose up -d --no-build --pull never --force-recreate epusdt
+  compose up -d --no-build --pull never --force-recreate
 }
 
 choose_action() {
@@ -75,11 +75,17 @@ choose_action() {
     echo "  1，全新安装，适合全新环境" >&2
     echo "  2，更新源码，适合中途更新了源码" >&2
     echo "  3，重启容器，适合更改了 .env" >&2
+    echo "  4，安装 LTC 裁剪节点及钱包" >&2
+    echo "  5，安装 XMR 钱包和自动节点池" >&2
+    echo "  6，查看服务状态和资源" >&2
+    echo "  7，校验首次钱包备份" >&2
+    echo "  8，停机并加密导出迁移包" >&2
+    echo "  9，在新服务器恢复迁移包" >&2
     read -r -p "请输入序号：" choice
   fi
   case "${choice}" in
-    1|2|3) printf '%s' "${choice}" ;;
-    *) fail "无效序号：${choice}。请输入 1、2 或 3。" ;;
+    [1-9]) printf '%s' "${choice}" ;;
+    *) fail "无效序号：${choice}。请输入 1 到 9。" ;;
   esac
 }
 
@@ -157,7 +163,13 @@ do_restart() {
 
 action="$(choose_action "${1:-}")"
 case "${action}" in
-  1) do_fresh_install ;;
+  1) do_fresh_install; wallet_menu ;;
   2) do_update_source ;;
   3) do_restart ;;
+  4) install_wallet LTC ;;
+  5) install_wallet XMR ;;
+  6) compose ps; df -h .; free -h ;;
+  7) verify_backups ;;
+  8) export_runtime ;;
+  9) import_runtime ;;
 esac

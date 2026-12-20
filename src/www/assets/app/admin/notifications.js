@@ -5,6 +5,7 @@ import { pageHeader } from './common.js';
 const EVENTS = [
   { key: 'pay_success', label: '支付成功' },
   { key: 'order_expired', label: '订单过期' },
+  { key: 'wallet_health', label: '钱包同步、节点切换与备份异常' },
   { key: 'daily_report', label: '每日报表' },
 ];
 

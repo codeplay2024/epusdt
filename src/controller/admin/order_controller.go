@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GMWalletApp/epusdt/model/dao"
 	"github.com/GMWalletApp/epusdt/model/data"
 	"github.com/GMWalletApp/epusdt/model/mdb"
 	"github.com/GMWalletApp/epusdt/model/request"
@@ -16,11 +17,15 @@ import (
 	"github.com/GMWalletApp/epusdt/util/log"
 	"github.com/dromara/carbon/v2"
 	"github.com/labstack/echo/v4"
+	"github.com/shopspring/decimal"
 )
 
 // AdminOrder keeps the order fields unchanged except for timestamps, which
 // are returned as full local date-times instead of time-only strings.
 type AdminOrder struct {
+	Reliable       bool   `json:"reliable_delivery,omitempty"`
+	PayUntil       int64  `json:"expiration_time_seconds,omitempty"`
+	NativeReceived string `json:"native_received,omitempty"`
 	mdb.Orders
 	CreatedAt string `json:"created_at" example:"2026-11-25 14:29:28"`
 	UpdatedAt string `json:"updated_at" example:"2026-11-25 14:30:31"`
@@ -33,9 +38,23 @@ func formatAdminOrderTime(t carbon.Time) string {
 	return t.ToDateTimeString(carbon.HongKong)
 }
 
+func receivedText(order mdb.Orders) string {
+	if !mdb.SingleUse(order.Network) || order.Status != mdb.StatusPaySuccess || order.PayBySubId != 0 {
+		return ""
+	}
+	var r mdb.NativeReceipt
+	if err := dao.Mdb.Where("trade = ? AND hash = ?", order.TradeId, order.BlockTransactionId).Take(&r).Error; err != nil {
+		return ""
+	}
+	digits := int32(8)
+	if order.Network == mdb.NetworkMonero {
+		digits = 12
+	}
+	return decimal.New(int64(r.Received), -digits).String()
+}
 func newAdminOrder(order mdb.Orders) AdminOrder {
 	return AdminOrder{
-		Orders:    order,
+		Orders: order, Reliable: order.CallbackVersion == 4, NativeReceived: receivedText(order), PayUntil: order.CreateResponseExpiresAt,
 		CreatedAt: formatAdminOrderTime(order.CreatedAt),
 		UpdatedAt: formatAdminOrderTime(order.UpdatedAt),
 	}
@@ -300,7 +319,15 @@ func (c *BaseAdminController) ExportOrders(ctx echo.Context) error {
 			r.TradeId,
 			r.OrderId,
 			fmt.Sprintf("%.4f", r.Amount),
-			fmt.Sprintf("%.4f", r.ActualAmount),
+			func() string {
+				if mdb.SingleUse(r.Network) {
+					if v := receivedText(r); v != "" {
+						return v
+					}
+					return strconv.FormatFloat(r.ActualAmount, 'f', -1, 64)
+				}
+				return fmt.Sprintf("%.4f", r.ActualAmount)
+			}(),
 			r.Currency,
 			r.Token,
 			r.Network,

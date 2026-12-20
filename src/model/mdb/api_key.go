@@ -17,6 +17,8 @@ type ApiKey struct {
 	SecretKey   string `gorm:"column:secret_key;size:255" json:"-"`
 	IpWhitelist string `gorm:"column:ip_whitelist;type:text" json:"ip_whitelist" example:"192.168.1.0/24,10.0.0.1"`
 	NotifyUrl   string `gorm:"column:notify_url;size:512" json:"notify_url" example:"https://example.com/notify"`
+	// all = 使用全部未单独分配的地址和已启用币种；custom = 仅使用本密钥勾选的地址和币种。
+	AssetScope string `gorm:"column:asset_scope;size:16;default:all" json:"asset_scope" enums:"all,custom" example:"all"`
 	// 状态 1=启用 2=禁用
 	Status     int         `gorm:"column:status;default:1" json:"status" enums:"1,2" example:"1"`
 	CallCount  int64       `gorm:"column:call_count;default:0" json:"call_count" example:"342"`
@@ -27,6 +29,29 @@ type ApiKey struct {
 func (a *ApiKey) TableName() string {
 	return "api_keys"
 }
+
+const (
+	ApiKeyScopeAll    = "all"
+	ApiKeyScopeCustom = "custom"
+)
+
+// ApiKeyWallet binds one receiving wallet to one custom-scope API key.
+// A wallet can belong to at most one custom key.
+type ApiKeyWallet struct {
+	ApiKeyID uint64 `gorm:"column:api_key_id;uniqueIndex:api_key_wallet_uindex;not null" json:"api_key_id"`
+	WalletID uint64 `gorm:"column:wallet_id;uniqueIndex:api_key_wallet_wallet_uindex;not null" json:"wallet_id"`
+}
+
+func (ApiKeyWallet) TableName() string { return "api_key_wallets" }
+
+// ApiKeyAsset binds one network+token pair to one custom-scope API key.
+type ApiKeyAsset struct {
+	ApiKeyID uint64 `gorm:"column:api_key_id;uniqueIndex:api_key_asset_uindex;not null" json:"api_key_id"`
+	Network  string `gorm:"column:network;size:32;uniqueIndex:api_key_asset_uindex;not null" json:"network"`
+	Token    string `gorm:"column:token;size:32;uniqueIndex:api_key_asset_uindex;not null" json:"token"`
+}
+
+func (ApiKeyAsset) TableName() string { return "api_key_assets" }
 
 // CallbackSigningKey is an immutable credential version, shared by orders
 // created with the same merchant key. It is never used for authentication.

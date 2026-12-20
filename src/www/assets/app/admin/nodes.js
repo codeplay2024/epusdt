@@ -1,3 +1,4 @@
+import { watchWallets } from './managed.js';
 import { requestRaw } from '../core/api.js';
 import { h, mount, card, table, loading, showError, toast, button, actionButton, toggle, confirmDialog, formDialog, badge, modal } from '../core/dom.js';
 import { fmtTime, fmtNumber, networkName, shortText } from '../core/format.js';
@@ -16,6 +17,7 @@ const ORIGINS = { builtin: '内置', config: '配置文件', custom: '手动添�
 const STATUS = { ok: ['正常', 'success'], untested: ['未检测', 'neutral'], unavailable: ['不可用', 'danger'], timeout: ['超时', 'warning'] };
 
 export default async function render(el) {
+  const walletBox = h('div');
   const connectionBox = h('div', null, loading());
   const progressBox = h('div', null, loading('正在连接扫描进度…'));
   const nodesBox = h('div');
@@ -29,6 +31,7 @@ export default async function render(el) {
     pageHeader('扫描节点', button('迁移旧节点', openMigration, 'secondary')),
     card('扫描器连接', connectionBox),
     card('扫描进度（实时）', progressBox),
+    walletBox,
     card('节点',
       h('div', { class: 'filters' }, networkFilter,
         button('添加节点', () => openAdd(false), 'primary'),
@@ -238,8 +241,10 @@ export default async function render(el) {
   await loadConnection();
   loadNodes();
   loadBlacklist();
-  return streamEvents(`${BASE}/admin/progress/stream`, (event, data) => {
+  const endWallets = watchWallets(walletBox);
+  const endStream = streamEvents(`${BASE}/admin/progress/stream`, (event, data) => {
     if (event === 'progress') renderProgress(Array.isArray(data) ? data : []);
     else if (event === 'scanner_error') mount(progressBox, h('div', { class: 'notice' }, '扫描器暂时不可用，正在重试…'));
   });
+  return () => { endWallets(); endStream(); };
 }

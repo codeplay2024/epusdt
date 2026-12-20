@@ -17,10 +17,24 @@ import (
 // A single key is valid for both gateway flows (epay/gmpay); there is
 // no gateway_type. PID is auto-generated (incrementing from 1000);
 // no manual override.
+type ApiKeyAssetInput struct {
+	Network string `json:"network"`
+	Token   string `json:"token"`
+}
+
 type CreateApiKeyRequest struct {
-	Name        string `json:"name" validate:"required|maxLen:128" example:"My API Key"`
-	IpWhitelist string `json:"ip_whitelist" example:""`
-	NotifyUrl   string `json:"notify_url" example:"https://example.com/notify"`
+	Name        string             `json:"name" validate:"required|maxLen:128" example:"My API Key"`
+	IpWhitelist string             `json:"ip_whitelist" example:""`
+	NotifyUrl   string             `json:"notify_url" example:"https://example.com/notify"`
+	AssetScope  string             `json:"asset_scope" example:"custom"`
+	WalletIDs   []uint64           `json:"wallet_ids"`
+	Assets      []ApiKeyAssetInput `json:"assets"`
+}
+
+type ApiKeyView struct {
+	mdb.ApiKey
+	WalletIDs []uint64           `json:"wallet_ids"`
+	Assets    []mdb.ApiKeyAsset  `json:"assets"`
 }
 
 // CreateApiKeyResponse is the response for a newly created API key.
@@ -35,9 +49,12 @@ type CreateApiKeyResponse struct {
 
 // UpdateApiKeyRequest is the payload for updating an API key.
 type UpdateApiKeyRequest struct {
-	Name        *string `json:"name" example:"Updated Key Name"`
-	IpWhitelist *string `json:"ip_whitelist" example:"10.0.0.1,192.168.0.0/24"`
-	NotifyUrl   *string `json:"notify_url" example:"https://example.com/notify"`
+	Name        *string             `json:"name" example:"Updated Key Name"`
+	IpWhitelist *string             `json:"ip_whitelist" example:"10.0.0.1,192.168.0.0/24"`
+	NotifyUrl   *string             `json:"notify_url" example:"https://example.com/notify"`
+	AssetScope  *string             `json:"asset_scope" example:"custom"`
+	WalletIDs   *[]uint64           `json:"wallet_ids"`
+	Assets      *[]ApiKeyAssetInput `json:"assets"`
 }
 
 // ChangeApiKeyStatusRequest is the payload for toggling API key status.
@@ -61,7 +78,44 @@ func (c *BaseAdminController) ListApiKeys(ctx echo.Context) error {
 	if err != nil {
 		return c.FailJson(ctx, err)
 	}
-	return c.SucJson(ctx, rows)
+	out := make([]ApiKeyView, 0, len(rows))
+	for _, row := range rows {
+		view, viewErr := apiKeyView(row)
+		if viewErr != nil {
+			return c.FailJson(ctx, viewErr)
+		}
+		out = append(out, view)
+	}
+	return c.SucJson(ctx, out)
+}
+
+func apiKeyView(row mdb.ApiKey) (ApiKeyView, error) {
+	if strings.TrimSpace(row.AssetScope) == "" {
+		row.AssetScope = mdb.ApiKeyScopeAll
+	}
+	walletIDs, err := data.ListApiKeyWalletIDs(row.ID)
+	if err != nil {
+		return ApiKeyView{}, err
+	}
+	assets, err := data.ListApiKeyAssets(row.ID)
+	if err != nil {
+		return ApiKeyView{}, err
+	}
+	if walletIDs == nil {
+		walletIDs = []uint64{}
+	}
+	if assets == nil {
+		assets = []mdb.ApiKeyAsset{}
+	}
+	return ApiKeyView{ApiKey: row, WalletIDs: walletIDs, Assets: assets}, nil
+}
+
+func scopeAssets(items []ApiKeyAssetInput) []mdb.ApiKeyAsset {
+	out := make([]mdb.ApiKeyAsset, 0, len(items))
+	for _, item := range items {
+		out = append(out, mdb.ApiKeyAsset{Network: item.Network, Token: item.Token})
+	}
+	return out
 }
 
 // CreateApiKey mints a new universal key. PID is auto-incremented from
@@ -102,12 +156,14 @@ func (c *BaseAdminController) CreateApiKey(ctx echo.Context) error {
 		if err != nil {
 			return c.FailJson(ctx, err)
 		}
+		scope := data.NormalizeApiKeyScope(req.AssetScope)
 		row = &mdb.ApiKey{
 			Name:        req.Name,
 			Pid:         strconv.Itoa(pid),
 			SecretKey:   secret,
 			IpWhitelist: req.IpWhitelist,
 			NotifyUrl:   req.NotifyUrl,
+			AssetScope:  scope,
 			Status:      mdb.ApiKeyStatusEnable,
 		}
 		err = data.CreateApiKey(row)
@@ -117,6 +173,11 @@ func (c *BaseAdminController) CreateApiKey(ctx echo.Context) error {
 		if attempt == maxAttempts-1 || !isUniqueViolation(err) {
 			return c.FailJson(ctx, err)
 		}
+	}
+	if err := data.ReplaceApiKeyScope(row.ID, row.AssetScope, req.WalletIDs, scopeAssets(req.Assets)); err != nil {
+		_ = data.DeleteApiKeyScope(row.ID)
+		_ = data.DeleteApiKeyByID(row.ID)
+		return c.FailJson(ctx, err)
 	}
 	return c.SucJson(ctx, CreateApiKeyResponse{
 		ID:        row.ID,
@@ -173,6 +234,36 @@ func (c *BaseAdminController) UpdateApiKey(ctx echo.Context) error {
 	}
 	if err := data.UpdateApiKeyFields(id, fields); err != nil {
 		return c.FailJson(ctx, err)
+	}
+	if req.AssetScope != nil || req.WalletIDs != nil || req.Assets != nil {
+		row, rowErr := data.GetApiKeyByID(id)
+		if rowErr != nil {
+			return c.FailJson(ctx, rowErr)
+		}
+		if row.ID == 0 {
+			return c.FailJson(ctx, constant.ApiKeyNotFoundErr)
+		}
+		scope := row.AssetScope
+		if req.AssetScope != nil {
+			scope = *req.AssetScope
+		}
+		walletIDs, walletErr := data.ListApiKeyWalletIDs(id)
+		if walletErr != nil {
+			return c.FailJson(ctx, walletErr)
+		}
+		if req.WalletIDs != nil {
+			walletIDs = *req.WalletIDs
+		}
+		assets, assetErr := data.ListApiKeyAssets(id)
+		if assetErr != nil {
+			return c.FailJson(ctx, assetErr)
+		}
+		if req.Assets != nil {
+			assets = scopeAssets(*req.Assets)
+		}
+		if err := data.ReplaceApiKeyScope(id, scope, walletIDs, assets); err != nil {
+			return c.FailJson(ctx, err)
+		}
 	}
 	return c.SucJson(ctx, nil)
 }
@@ -245,6 +336,9 @@ func (c *BaseAdminController) DeleteApiKey(ctx echo.Context) error {
 	id, err := strconv.ParseUint(ctx.Param("id"), 10, 64)
 	if err != nil {
 		return c.FailJson(ctx, constant.ParamsMarshalErr)
+	}
+	if err := data.DeleteApiKeyScope(id); err != nil {
+		return c.FailJson(ctx, err)
 	}
 	if err := data.DeleteApiKeyByID(id); err != nil {
 		return c.FailJson(ctx, err)

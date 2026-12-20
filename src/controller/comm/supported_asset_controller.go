@@ -16,7 +16,10 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-func buildSupportedAssets(order *mdb.Orders) ([]response.NetworkTokenSupport, error) {
+func buildSupportedAssets(order *mdb.Orders, apiKeyID uint64) ([]response.NetworkTokenSupport, error) {
+	if order != nil && order.ApiKeyID != 0 {
+		apiKeyID = order.ApiKeyID
+	}
 	var reserved []mdb.Orders
 	canCreate := true
 	if order != nil && order.Status == mdb.StatusWaitPay {
@@ -43,11 +46,37 @@ func buildSupportedAssets(order *mdb.Orders) ([]response.NetworkTokenSupport, er
 	if err != nil {
 		return nil, err
 	}
+	if apiKeyID != 0 || slices.ContainsFunc(wallets, func(w mdb.WalletAddress) bool { return mdb.SingleUse(w.Network) }) {
+		cached := map[string][]mdb.WalletAddress{}
+		filtered := make([]mdb.WalletAddress, 0, len(wallets))
+		for _, w := range wallets {
+			if apiKeyID == 0 && !mdb.SingleUse(w.Network) {
+				filtered = append(filtered, w)
+				continue
+			}
+			allowed, seen := cached[w.Network]
+			var allowErr error
+			if !seen {
+				allowed, allowErr = data.WalletsForApiKey(apiKeyID, w.Network)
+				cached[w.Network] = allowed
+			}
+			if allowErr != nil {
+				return nil, allowErr
+			}
+			for _, item := range allowed {
+				if item.ID == w.ID {
+					filtered = append(filtered, w)
+					break
+				}
+			}
+		}
+		wallets = filtered
+	}
 
 	networkHasWallet := make(map[string]struct{})
 	for _, w := range wallets {
 		network := strings.ToLower(w.Network)
-		if order != nil {
+		if order != nil && !(w.Source == mdb.WalletSourceRPC && mdb.SingleUse(network)) {
 			if _, err := data.ReceivingAddress(network, w.Address); err != nil {
 				continue
 			}
@@ -81,6 +110,15 @@ func buildSupportedAssets(order *mdb.Orders) ([]response.NetworkTokenSupport, er
 			sym := strings.ToUpper(strings.TrimSpace(t.Symbol))
 			if sym == "" {
 				continue
+			}
+			if apiKeyID != 0 {
+				allowed, allowErr := data.ApiKeyAllowsAsset(apiKeyID, network, sym)
+				if allowErr != nil {
+					return nil, allowErr
+				}
+				if !allowed {
+					continue
+				}
 			}
 			if order != nil {
 				if _, seen := payable[sym]; !seen {
@@ -142,6 +180,20 @@ func buildSupportedAssets(order *mdb.Orders) ([]response.NetworkTokenSupport, er
 	return supports, nil
 }
 
+func filterHostedTokens(apiKeyID uint64, network string, tokens []string) ([]string, error) {
+	out := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		allowed, err := data.ApiKeyAllowsAsset(apiKeyID, network, token)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			out = append(out, token)
+		}
+	}
+	return out, nil
+}
+
 // GetPublicConfig returns payment/site config consumed by cashier/frontends.
 // Hosted providers are advertised separately from on-chain network/token pairs.
 // @Summary      Get public payment config
@@ -166,7 +218,7 @@ func (c *BaseCommController) GetPublicConfig(ctx echo.Context) error {
 		}
 		ctx.Response().Header().Set("Cache-Control", "no-store")
 	}
-	supports, err := buildSupportedAssets(order)
+	supports, err := buildSupportedAssets(order, 0)
 	if err != nil {
 		return c.FailJson(ctx, err)
 	}
@@ -177,6 +229,22 @@ func (c *BaseCommController) GetPublicConfig(ctx echo.Context) error {
 	xlayer := response.XLayerPublicConfig{
 		Enabled:     data.GetXLayerEnabled() && data.XLayerConfigured(),
 		AllowTokens: data.GetXLayerAllowTokens(),
+	}
+	if order != nil && order.ApiKeyID != 0 {
+		okpay.AllowTokens, err = filterHostedTokens(order.ApiKeyID, mdb.PaymentProviderOkPay, okpay.AllowTokens)
+		if err != nil {
+			return c.FailJson(ctx, err)
+		}
+		xlayer.AllowTokens, err = filterHostedTokens(order.ApiKeyID, mdb.PaymentProviderXLayer, xlayer.AllowTokens)
+		if err != nil {
+			return c.FailJson(ctx, err)
+		}
+		if len(okpay.AllowTokens) == 0 {
+			okpay.Enabled = false
+		}
+		if len(xlayer.AllowTokens) == 0 {
+			xlayer.Enabled = false
+		}
 	}
 	if ctx.Get(middleware.AdminUserIDKey) != nil {
 		okpay.ShopID = data.GetOkPayShopID()

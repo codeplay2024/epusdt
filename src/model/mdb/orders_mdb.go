@@ -45,10 +45,20 @@ const (
 )
 
 type Orders struct {
-	TradeId string `gorm:"column:trade_id;uniqueIndex:orders_trade_id_uindex" json:"trade_id" example:"3nQ9pL2xV7sK1mR8cT4yB_aZ"`
-	OrderId string `gorm:"column:order_id;uniqueIndex:orders_order_id_uindex" json:"order_id" example:"ORD20260416001"`
+	NativeConfirmedAt         int64  `gorm:"default:0" json:"native_confirmed_at,omitempty"`
+	NativeDeliveryAt          int64  `gorm:"default:0;index" json:"-"`
+	WindowPayment, WindowWait int    `gorm:"-" json:"-"`
+	TradeId                   string `gorm:"column:trade_id;uniqueIndex:orders_trade_id_uindex" json:"trade_id" example:"3nQ9pL2xV7sK1mR8cT4yB_aZ"`
+	OrderId                   string `gorm:"column:order_id;uniqueIndex:orders_order_id_uindex" json:"order_id" example:"ORD20260416001"`
 	// Legacy orders have no creation hash and keep the duplicate-order behavior.
 	CreateRequestHash       string `gorm:"size:64;<-:create" json:"-"`
+	ConfirmUntil            int64  `gorm:"<-:create;default:0" json:"confirm_until,omitempty"`
+	NativeSeenAt            int64  `gorm:"default:0" json:"native_seen_at,omitempty"`
+	NativeSeenHash          string `json:"-"`
+	NativeSeenHeight        uint64 `json:"-"`
+	NativeSeenBlock         string `json:"-"`
+	NativeRetryAt           int64  `gorm:"default:0" json:"-"`
+	NativeAck               bool   `gorm:"default:false" json:"-"`
 	CreateResponseExpiresAt int64  `gorm:"<-:create" json:"-"`
 	ParentTradeId           string `gorm:"column:parent_trade_id;index:idx_orders_parent_trade_id;default:''" json:"parent_trade_id"`
 	ReviewTransactionHash   string `gorm:"size:128" json:"review_transaction_hash,omitempty"`

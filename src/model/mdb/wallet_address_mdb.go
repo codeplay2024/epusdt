@@ -26,6 +26,7 @@ const (
 )
 
 const (
+	WalletSourceRPC    = "rpc"
 	WalletSourceManual = "manual"
 	WalletSourceImport = "import"
 )

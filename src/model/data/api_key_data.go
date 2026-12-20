@@ -115,10 +115,11 @@ func EnsureDefaultApiKey() (*SeededApiKey, error) {
 	}
 	secret := generateHex(32)
 	row := &mdb.ApiKey{
-		Name:      "default",
-		Pid:       strconv.Itoa(basePid),
-		SecretKey: secret,
-		Status:    mdb.ApiKeyStatusEnable,
+		Name:       "default",
+		Pid:        strconv.Itoa(basePid),
+		SecretKey:  secret,
+		AssetScope: mdb.ApiKeyScopeAll,
+		Status:     mdb.ApiKeyStatusEnable,
 	}
 	if err := dao.Mdb.Create(row).Error; err != nil {
 		return nil, err

@@ -55,6 +55,14 @@ var Errno = map[int]string{
 	10046: "failed to build epay return signature",
 	10049: "invalid receiving address for this network",
 	10050: "too many login attempts, try again later",
+	10051: "api key asset scope is invalid",
+	10052: "wallet is already bound to another api key",
+	10053: "asset is not enabled for this api key",
+	10054: "invalid two-factor code",
+	10055: "two-factor authentication is already enabled",
+	10056: "two-factor authentication is not enabled",
+	10057: "two-factor setup is required",
+	10058: "invalid two-factor login ticket",
 	404:   "no stable release available",
 	409:   "update already in progress",
 	429:   "GitHub API rate limit exceeded",
@@ -114,6 +122,14 @@ var (
 	EPayReturnSignatureErr     = Err(10046)
 	InvalidReceivingAddress    = Err(10049)
 	AdminLoginThrottledErr     = Err(10050)
+	ApiKeyScopeErr             = Err(10051)
+	ApiKeyWalletBoundErr       = Err(10052)
+	ApiKeyAssetDeniedErr       = Err(10053)
+	AdminTotpInvalidErr        = Err(10054)
+	AdminTotpEnabledErr        = Err(10055)
+	AdminTotpDisabledErr       = Err(10056)
+	AdminTotpSetupRequiredErr  = Err(10057)
+	AdminTotpTicketErr         = Err(10058)
 	UpdateNoReleaseErr         = Err(404)
 	UpdateInProgressErr        = Err(409)
 	UpdateNotSupportedErr      = Err(422)

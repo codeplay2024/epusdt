@@ -14,7 +14,13 @@ export default async function render(el) {
   mount(
     el,
     pageHeader('收款地址', button('批量导入', openImport, 'secondary'), button('添加地址', openAdd, 'primary')),
-    h('div', { class: 'notice info' }, '这里只保存收款地址（公开地址），系统不需要也不会保存任何私钥或助记词。'),
+    card('LTC 与 XMR 钱包 RPC',
+      h('p',{class:'muted'},'每个币种连接一个钱包。每个自动地址源可单独分配给 PID，资金进入对应币种的同一个钱包。请勿填写私钥或助记词。'),
+      ...['LTC','XMR'].map(symbol => h('div',{class:'filters'},
+        h('strong',null,symbol),button('设置钱包 RPC',()=>editRPC(symbol),'secondary'),
+        button('报价小数位',()=>editPrecision(symbol),'secondary'),
+        button('添加自动地址源',()=>addSource(symbol),'secondary')))),
+
     card(null, h('div', { class: 'filters' }, network, status, keyword, button('搜索', load, 'primary')), listBox),
   );
 
@@ -24,9 +30,9 @@ export default async function render(el) {
       const rows = await get('/admin/api/v1/wallets', { network: network.value, status: status.value, keyword: keyword.value.trim() });
       mount(listBox, table([
         { title: '网络', render: (w) => networkName(w.network) },
-        { title: '地址', render: (w) => h('span', { class: 'row' }, h('code', null, w.address), copyButton(w.address)) },
+        { title: '地址', render: (w) => w.source==='rpc' ? h('code',null,w.address) : h('span', { class: 'row' }, h('code', null, w.address), copyButton(w.address)) },
         { title: '备注', key: 'remark' },
-        { title: '来源', render: (w) => (w.source === 'import' ? badge('批量导入') : badge('手动添加')) },
+        { title: '来源', render: (w) => w.source==='rpc'?badge('自动生成','info'):(w.source === 'import' ? badge('批量导入') : badge('手动添加')) },
         { title: '订单数', key: 'order_count' },
         { title: '启用', render: (w) => toggle(w.status === 1, async (on) => {
           await post(`/admin/api/v1/wallets/${w.id}/status`, { status: on ? 1 : 2 });
@@ -53,6 +59,59 @@ export default async function render(el) {
     } catch (error) {
       mount(listBox, h('div', { class: 'notice danger' }, error.message));
     }
+  }
+
+  async function editPrecision(symbol) {
+    const url = '/admin/api/v1/native-precision/' + symbol;
+    try {
+      const {places, maximum} = await get(url);
+      const example = '012345678912';
+      const options = Array.from({length:maximum+1}, (_, n) => {
+        const raw = example.slice(0, maximum);
+        const value = n===maximum ? raw : String(Number(raw.slice(0,n))+1).padStart(n,'0');
+        return {value:String(n),label:n===0?'0 位（向上取整到 1 枚）':n+' 位  ·  0.'+value+' '+symbol};
+      });
+      formDialog({
+        title: symbol+' 报价小数位',
+        intro:'示例报价 0.'+example.slice(0,maximum)+' '+symbol+'。下拉框展示向上取整的结果。位数太少可能使小额订单明显多付。',
+        fields:[{name:'places',label:'保留小数位数',type:'select',value:String(places),options,required:true,
+          hint:'保存后仅影响新报价。链上实收按原始精度核对，低于应付金额不通过。'}],
+        submit:async v=>{
+          const n = Number(v.places);
+          if (n===0 && !(await confirmDialog('整币报价最低收取 1 '+symbol+'，确认启用吗？',{danger:true}))) return;
+          await post(url,{places:n});
+          toast(symbol+' 新报价已设置为 '+n+' 位小数','success');
+        },
+      });
+    } catch(e) {showError(e);}
+  }
+
+  async function editRPC(symbol) {
+    const url = '/admin/api/v1/native-wallet/' + symbol;
+    try {
+      const o = await get(url);
+      if(o.managed) return toast('已由安装脚本托管，请在扫描节点查看状态','info');
+      formDialog({
+        title: symbol + ' 钱包 RPC',
+        intro: '保存时测试连接，成功后立即生效。仅允许本机回环地址。已有待付款订单时不能更换钱包。',
+        fields: [
+          {name:'endpoint',label:'RPC 地址',required:true,value:o.endpoint || (symbol==='LTC'?'http://127.0.0.1:9332/wallet/receiving':'http://127.0.0.1:18083/json_rpc')},
+          {name:'user',label:'RPC 用户名',required:true,value:o.user},
+          {name:'password',label:'RPC 密码',type:'password',autocomplete:'new-password',trim:false,required:true,hint:o.configured?'已设置，保存时请重新输入。':'填写 RPC 专用密码，不是钱包解锁密码。'},
+          ...(symbol==='XMR'?[{name:'account',label:'钱包账户索引',type:'number',min:0,step:1,value:o.account??0,required:true}]:[]),
+        ],
+        submit: async v => {await post(url,v);toast('钱包已连接，设置已生效','success');},
+      });
+    } catch(e) {showError(e);}
+  }
+
+  function addSource(symbol) {
+    formDialog({
+      title: symbol+' 自动地址源',
+      intro:'新地址源默认停用。请先在 API 密钥中分配给指定 PID 并授权币种，再回来启用。未分配的地址源可供全部可用范围的 PID 使用。',
+      fields:[{name:'remark',label:'备注',required:true,placeholder:'例如一号机器人'}],
+      submit:async v=>{await post('/admin/api/v1/native-source/'+symbol,v);toast('已创建，请核对 PID 分配后启用','success');await load();},
+    });
   }
 
   function openAdd() {

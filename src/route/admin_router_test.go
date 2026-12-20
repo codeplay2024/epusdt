@@ -24,6 +24,7 @@ import (
 	"github.com/GMWalletApp/epusdt/util/constant"
 	"github.com/GMWalletApp/epusdt/util/http_client"
 	appLog "github.com/GMWalletApp/epusdt/util/log"
+	"github.com/GMWalletApp/epusdt/util/totp"
 	"github.com/go-resty/resty/v2"
 	"github.com/labstack/echo/v4"
 )
@@ -2726,4 +2727,64 @@ func TestAdminOrders_SettledFamily(t *testing.T) {
 		t.Errorf("resend on child: %d %s", rec.Code, rec.Body)
 	}
 	assertOK(t, doPostAdmin(e, base+"/"+parent.TradeId+"/resend-callback", nil, token))
+}
+
+func TestAdminTotpLoginAndCLIRecovery(t *testing.T) {
+	e, token := setupAdminTestEnv(t)
+
+	setup := assertOK(t, doPostAdmin(e, "/admin/api/v1/auth/totp/setup", map[string]interface{}{
+		"password": testAdminPassword,
+	}, token))
+	setupData, _ := setup["data"].(map[string]interface{})
+	secret, _ := setupData["secret"].(string)
+	if secret == "" {
+		t.Fatal("expected totp secret")
+	}
+	code, err := totp.Code(secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOK(t, doPostAdmin(e, "/admin/api/v1/auth/totp/enable", map[string]interface{}{"code": code}, token))
+
+	login := assertOK(t, doPost(e, "/admin/api/v1/auth/login", map[string]interface{}{
+		"username": testAdminUsername,
+		"password": testAdminPassword,
+	}))
+	loginData, _ := login["data"].(map[string]interface{})
+	if loginData["token"] != nil && loginData["token"] != "" {
+		t.Fatal("password login must not issue a token while 2FA is enabled")
+	}
+	ticket, _ := loginData["login_ticket"].(string)
+	if ticket == "" || loginData["need_totp"] != true {
+		t.Fatalf("expected totp challenge: %v", loginData)
+	}
+
+	nextCode, err := totp.Code(secret, time.Now().Add(30*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := assertOK(t, doPost(e, "/admin/api/v1/auth/login/totp", map[string]interface{}{
+		"login_ticket": ticket,
+		"code":         nextCode,
+	}))
+	doneData, _ := done["data"].(map[string]interface{})
+	if doneData["token"] == nil || doneData["token"] == "" {
+		t.Fatal("expected token after totp")
+	}
+
+	affected, err := data.DisableAllAdminTotp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if affected != 1 {
+		t.Fatalf("disabled accounts = %d, want 1", affected)
+	}
+	plain := assertOK(t, doPost(e, "/admin/api/v1/auth/login", map[string]interface{}{
+		"username": testAdminUsername,
+		"password": testAdminPassword,
+	}))
+	plainData, _ := plain["data"].(map[string]interface{})
+	if plainData["token"] == nil || plainData["token"] == "" {
+		t.Fatal("expected password-only login after 2FA recovery")
+	}
 }

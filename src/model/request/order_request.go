@@ -18,8 +18,8 @@ type CreateTransactionRequest struct {
 	// empty or any other value is stored as "Gmpay" and uses GMPay JSON.
 	// It is optional for GMPay, but must be included in the signature when sent.
 	PaymentType string `json:"payment_type" form:"payment_type" example:"Epay"`
-	// CallbackVersion 2 opts a GMPay merchant into the signed network field.
-	CallbackVersion int    `json:"callback_version,omitempty" form:"callback_version" enums:"1,2"`
+	// Version 3 adds two deadlines for native recharge only.
+	CallbackVersion int    `json:"callback_version,omitempty" form:"callback_version" enums:"1,2,3,4"`
 	EpayType        string `json:"-" form:"-"`
 	EPaySubmitHash  string `json:"-" form:"-"`
 }

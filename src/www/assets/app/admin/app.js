@@ -16,7 +16,7 @@ const ROUTES = [
   { path: '/settings/payment', title: '支付方式', group: '设置', load: () => import('./settings-payment.js') },
   { path: '/settings/telegram', title: 'Telegram 机器人', group: '设置', load: () => import('./settings-telegram.js') },
   { path: '/settings/system', title: '系统', group: '设置', load: () => import('./settings-system.js') },
-  { path: '/account', title: '修改密码', group: '账户', load: () => import('./account.js') },
+  { path: '/account', title: '账户安全', group: '账户', load: () => import('./account.js') },
 ];
 
 export function startAdmin(root) {
@@ -161,37 +161,74 @@ export function startAdmin(root) {
     };
   }
 
+  function finishSignIn() {
+    me = null;
+    const next = new URLSearchParams(location.search).get('next');
+    navigate(next && next.startsWith('/') && !next.startsWith('//') && next !== '/sign-in' ? next : '/dashboard', { replace: true });
+  }
+
   function renderSignIn() {
     document.title = '登录 - GM Pay';
+    let loginTicket = '';
     const form = buildForm([
       { name: 'username', label: '用户名', required: true, autocomplete: 'username', value: 'admin' },
       { name: 'password', label: '密码', type: 'password', required: true, autocomplete: 'current-password', trim: false },
     ]);
+    const totpForm = buildForm([
+      { name: 'code', label: '二次验证码', required: true, autocomplete: 'one-time-code', placeholder: '6 位数字' },
+    ]);
     const submit = async () => {
-      if (!form.validate()) return;
       submitButton.disabled = true;
       try {
+        if (loginTicket) {
+          if (!totpForm.validate()) {
+            submitButton.disabled = false;
+            return;
+          }
+          const res = await post('/admin/api/v1/auth/login/totp', { login_ticket: loginTicket, code: totpForm.values().code });
+          auth.set(res.token);
+          finishSignIn();
+          return;
+        }
+        if (!form.validate()) {
+          submitButton.disabled = false;
+          return;
+        }
         const res = await post('/admin/api/v1/auth/login', form.values());
+        if (res.need_totp) {
+          loginTicket = res.login_ticket;
+          submitButton.disabled = false;
+          mount(root, h('div', { class: 'center-page' }, h('div', { class: 'auth-card' }, h('section', { class: 'card stack' },
+            h('h1', null, 'GM Pay 管理后台'),
+            h('p', { class: 'muted' }, '请输入验证器中的 6 位验证码。'),
+            totpForm.element,
+            submitButton,
+            button('返回', () => { loginTicket = ''; renderSignIn(); }, 'ghost block')))));
+          totpForm.element.querySelector('input')?.focus();
+          return;
+        }
         auth.set(res.token);
-        me = null;
-        const next = new URLSearchParams(location.search).get('next');
-        navigate(next && next.startsWith('/') && !next.startsWith('//') && next !== '/sign-in' ? next : '/dashboard', { replace: true });
+        finishSignIn();
       } catch (error) {
         showError(error);
         submitButton.disabled = false;
       }
     };
     const submitButton = button('登录', submit, 'primary block', { style: { marginTop: '4px' } });
-    form.element.addEventListener('submit', (e) => {
-      e.preventDefault();
-      submit();
-    });
-    form.element.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
+    const bindEnter = (target) => {
+      target.addEventListener('submit', (e) => {
         e.preventDefault();
         submit();
-      }
-    });
+      });
+      target.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submit();
+        }
+      });
+    };
+    bindEnter(form.element);
+    bindEnter(totpForm.element);
     mount(root, h('div', { class: 'center-page' }, h('div', { class: 'auth-card' }, h('section', { class: 'card stack' }, h('h1', null, 'GM Pay 管理后台'), form.element, submitButton))));
   }
 

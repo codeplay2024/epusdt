@@ -9,6 +9,9 @@ import (
 	"github.com/spf13/viper"
 )
 
+func NativeRPC(symbol string) (string, string, string) {
+	return scannerOption(symbol + "_RPC_URL"), scannerOption(symbol + "_RPC_USER"), scannerOption(symbol + "_RPC_PASSWORD")
+}
 func scannerOption(key string) string {
 	if s, ok := os.LookupEnv(key); ok {
 		return strings.TrimSpace(s)

@@ -1,6 +1,6 @@
 import { get, post, patch, del } from '../core/api.js';
-import { h, mount, card, table, loading, showError, toast, button, toggle, confirmDialog, formDialog, modal, copyButton } from '../core/dom.js';
-import { fmtTime } from '../core/format.js';
+import { h, mount, card, table, loading, showError, toast, button, toggle, confirmDialog, modal, copyButton } from '../core/dom.js';
+import { fmtTime, networkName } from '../core/format.js';
 import { pageHeader } from './common.js';
 
 function showSecret(title, pid, secret) {
@@ -17,19 +17,34 @@ function showSecret(title, pid, secret) {
   });
 }
 
-const keyFields = (k = {}) => [
-  { name: 'name', label: '名称', value: k.name, required: true },
-  { name: 'notify_url', label: '默认回调地址', value: k.notify_url, placeholder: 'https://merchant.example.com/notify', hint: '商户下单未传 notify_url 时使用。必须是公网 http/https 地址。' },
-  { name: 'ip_whitelist', label: 'IP 白名单', value: k.ip_whitelist, placeholder: '1.2.3.4,10.0.0.0/8', hint: '逗号分隔的 IP 或 CIDR，留空表示不限制。' },
-];
+function scopeLabel(k) {
+  return k.asset_scope === 'custom' ? '指定地址和币种' : '全部可用';
+}
 
 export default async function render(el) {
   const listBox = h('div');
   const origin = location.origin;
   mount(
     el,
-    pageHeader('API 密钥', button('创建密钥', openCreate, 'primary')),
+    pageHeader('API 密钥', button('创建密钥', () => openEditor(), 'primary')),
     card(null, listBox),
+    card('对接文档',
+      h('p', null, '商户用本站地址、PID 和密钥调用接口。查询当前 PID 可用币种时，必须带签名，不能只靠公开配置接口。'),
+      h('dl', { class: 'kv' },
+        h('dt', null, '查询可用币种'), h('dd', null, h('code', null, `POST ${origin}/payments/gmpay/v1/assets`)),
+        h('dt', null, 'GMPay 下单'), h('dd', null, h('code', null, `POST ${origin}/payments/gmpay/v1/order/create-transaction`)),
+        h('dt', null, '签名方式'), h('dd', null, '参数按键名排序拼接后，用密钥做 HMAC-SHA256，结果为小写十六进制，放在 signature 字段。'),
+        h('dt', null, 'EPay 兼容下单'), h('dd', null, h('code', null, `${origin}/payments/epay/v1/order/create-transaction/submit.php`)),
+        h('dt', null, 'EPay 查询'), h('dd', null, h('code', null, `${origin}/payments/epay/v1/order/create-transaction/api.php`)),
+        h('dt', null, 'EPay 签名'), h('dd', null, 'MD5（兼容旧版易支付）')),
+      h('p', { class: 'muted' }, '查询示例：请求体包含 pid、signature。服务端校验通过后，只返回该 PID 被允许的网络和币种。'),
+      h('pre', { class: 'code' }, `POST /payments/gmpay/v1/assets
+{
+  "pid": "1000",
+  "signature": "按签名规则计算"
+}`),
+      h('p', { class: 'muted' }, '下单时，如果该 PID 被限定了币种或地址，传入未授权的 network/token 会被拒绝。收银台切换到 OkPay 或 X Layer 时同样受此限制。不同 PID 不能共用同一个收款地址。'),
+      h('p', { class: 'muted' }, '公开接口 GET /payments/gmpay/v1/config 仍返回全站收银台配置，不代表某个 PID 的授权范围。')),
     card('接入信息',
       h('dl', { class: 'kv' },
         h('dt', null, 'GMPay 下单接口'), h('dd', null, h('code', null, `POST ${origin}/payments/gmpay/v1/order/create-transaction`)),
@@ -46,6 +61,7 @@ export default async function render(el) {
       mount(listBox, table([
         { title: 'PID', render: (k) => h('code', null, k.pid) },
         { title: '名称', key: 'name' },
+        { title: '收款范围', render: (k) => scopeLabel(k) },
         { title: '默认回调地址', render: (k) => k.notify_url || '-' },
         { title: 'IP 白名单', render: (k) => k.ip_whitelist || '不限制' },
         { title: '调用次数', key: 'call_count' },
@@ -64,11 +80,7 @@ export default async function render(el) {
               showError(error);
             }
           }, 'ghost small'),
-          button('编辑', () => formDialog({
-            title: '编辑 API 密钥',
-            fields: keyFields(k),
-            submit: async (v) => { await patch(`/admin/api/v1/api-keys/${k.id}`, v); toast('已保存', 'success'); load(); },
-          }), 'ghost small'),
+          button('编辑', () => openEditor(k), 'ghost small'),
           button('重置密钥', async () => {
             if (!(await confirmDialog('重置后旧密钥立即失效，使用旧密钥的商户将无法下单。确定继续吗？', { danger: true }))) return;
             try {
@@ -94,16 +106,94 @@ export default async function render(el) {
     }
   }
 
-  function openCreate() {
-    formDialog({
-      title: '创建 API 密钥',
-      fields: keyFields(),
-      submit: async (v) => {
-        const res = await post('/admin/api/v1/api-keys', v);
-        showSecret('API 密钥已创建', res.pid, res.secret_key);
-        load();
-      },
-    });
+  async function openEditor(existing) {
+    try {
+      const [wallets, tokens] = await Promise.all([
+        get('/admin/api/v1/wallets'),
+        get('/admin/api/v1/chain-tokens'),
+      ]);
+      const name = h('input', { value: existing?.name || '', required: true });
+      const notify = h('input', { value: existing?.notify_url || '', placeholder: 'https://merchant.example.com/notify' });
+      const whitelist = h('input', { value: existing?.ip_whitelist || '', placeholder: '1.2.3.4,10.0.0.0/8' });
+      const scope = h('select', null,
+        h('option', { value: 'all', selected: !existing || existing.asset_scope !== 'custom' }, '全部可用地址和币种'),
+        h('option', { value: 'custom', selected: existing?.asset_scope === 'custom' }, '仅使用下方勾选的地址和币种'));
+      const selectedWallets = new Set((existing?.wallet_ids || []).map(String));
+      const selectedAssets = new Set((existing?.assets || []).map((a) => `${a.network}/${a.token}`));
+      const walletBox = h('div', { class: 'stack' }, (wallets || []).map((w) => h('label', { class: 'checkbox' },
+        h('input', { type: 'checkbox', value: String(w.id), checked: selectedWallets.has(String(w.id)) }),
+        h('span', null, `${networkName(w.network)} ${w.address}${w.remark ? `（${w.remark}）` : ''}`))));
+      const hostedAssets = [
+        ['okpay', 'USDT'], ['okpay', 'TRX'],
+        ['xlayer', 'USDC'], ['xlayer', 'USDT0'], ['xlayer', 'USDG'],
+      ];
+      const assetBox = h('div', { class: 'stack' }, [
+        ...(tokens || []).filter((t) => t.enabled !== false).map((t) => {
+          const id = `${t.network}/${String(t.symbol || '').toUpperCase()}`;
+          return h('label', { class: 'checkbox' },
+            h('input', { type: 'checkbox', value: id, checked: selectedAssets.has(id) }),
+            h('span', null, `${networkName(t.network)} ${String(t.symbol || '').toUpperCase()}`));
+        }),
+        ...hostedAssets.map(([network, token]) => {
+          const id = `${network}/${token}`;
+          return h('label', { class: 'checkbox' },
+            h('input', { type: 'checkbox', value: id, checked: selectedAssets.has(id) }),
+            h('span', null, `${networkName(network)} ${token}`));
+        }),
+      ]);
+      const scopeFields = h('div', null,
+        h('p', { class: 'muted' }, '选择“仅使用勾选”后，这个 PID 只能使用下面勾选的收款地址和币种。一个地址只能分给一个限定范围的 PID。'),
+        h('h4', null, '收款地址'), walletBox.childNodes.length ? walletBox : h('p', { class: 'muted' }, '还没有收款地址'),
+        h('h4', null, '币种'), assetBox.childNodes.length ? assetBox : h('p', { class: 'muted' }, '还没有可用币种'));
+      const syncScope = () => { scopeFields.style.display = scope.value === 'custom' ? '' : 'none'; };
+      scope.addEventListener('change', syncScope);
+      syncScope();
+
+      modal({
+        title: existing ? '编辑 API 密钥' : '创建 API 密钥',
+        wide: true,
+        body: [
+          h('div', { class: 'form-row' }, h('label', null, '名称 *'), name),
+          h('div', { class: 'form-row' }, h('label', null, '默认回调地址'), notify, h('div', { class: 'hint' }, '商户下单未传 notify_url 时使用。必须是公网 http/https 地址。')),
+          h('div', { class: 'form-row' }, h('label', null, 'IP 白名单'), whitelist, h('div', { class: 'hint' }, '逗号分隔的 IP 或 CIDR，留空表示不限制。')),
+          h('div', { class: 'form-row' }, h('label', null, '收款范围'), scope),
+          scopeFields,
+        ],
+        actions: [
+          { label: '取消', onClick: (c) => c() },
+          { label: '保存', kind: 'primary', onClick: async (close) => {
+            const walletIDs = [...walletBox.querySelectorAll('input:checked')].map((input) => Number(input.value));
+            const assets = [...assetBox.querySelectorAll('input:checked')].map((input) => {
+              const [network, token] = input.value.split('/');
+              return { network, token };
+            });
+            const payload = {
+              name: name.value.trim(),
+              notify_url: notify.value.trim(),
+              ip_whitelist: whitelist.value.trim(),
+              asset_scope: scope.value,
+              wallet_ids: scope.value === 'custom' ? walletIDs : [],
+              assets: scope.value === 'custom' ? assets : [],
+            };
+            try {
+              if (existing) {
+                await patch(`/admin/api/v1/api-keys/${existing.id}`, payload);
+                toast('已保存', 'success');
+              } else {
+                const res = await post('/admin/api/v1/api-keys', payload);
+                showSecret('API 密钥已创建', res.pid, res.secret_key);
+              }
+              close();
+              load();
+            } catch (error) {
+              showError(error);
+            }
+          } },
+        ],
+      });
+    } catch (error) {
+      showError(error);
+    }
   }
 
   load();

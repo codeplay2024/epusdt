@@ -2,6 +2,8 @@ package response
 
 // CreateTransactionResponse 创建订单成功返回
 type CreateTransactionResponse struct {
+	Reliable       bool    `json:"reliable_delivery,omitempty"`
+	ConfirmUntil   int64   `json:"confirm_until,omitempty"`
 	TradeId        string  `json:"trade_id" example:"3nQ9pL2xV7sK1mR8cT4yB_aZ"`                                     //  epusdt订单号
 	OrderId        string  `json:"order_id" example:"ORD20260416001"`                                               //  客户交易id
 	Amount         float64 `json:"amount" example:"100.0000"`                                                       //  订单金额，按 system.amount_precision 保留小数
@@ -16,6 +18,10 @@ type CreateTransactionResponse struct {
 
 // OrderNotifyResponse 订单异步回调结构体
 type OrderNotifyResponse struct {
+	EventAt            int64   `json:"event_at,omitempty"`
+	PayUntil           int64   `json:"pay_until,omitempty"`
+	ConfirmUntil       int64   `json:"confirm_until,omitempty"`
+	SeenAt             int64   `json:"seen_at,omitempty"`
 	Network            string  `json:"network,omitempty" example:"ethereum"`                                                 // Included in GMPay callback version 2.
 	Pid                string  `json:"pid" example:"1000"`                                                                   //  签名使用的商户 PID，商户据此查本地 secret 验签
 	TradeId            string  `json:"trade_id" example:"3nQ9pL2xV7sK1mR8cT4yB_aZ"`                                          //  epusdt订单号
@@ -27,7 +33,7 @@ type OrderNotifyResponse struct {
 	BlockTransactionId string  `json:"block_transaction_id" example:"0xabc123..."`                                           // 区块id
 	Signature          string  `json:"signature" example:"498975a97bc34563bdb14df53fc18054645df9684d6c67d9b9dd90ec62be1018"` // GMPay 签名 HMAC-SHA256(secret_key, sorted_params)
 	//  订单状态 1=等待支付 2=支付成功 3=已过期
-	Status int `json:"status" enums:"1,2,3" example:"2"`
+	Status int `json:"status" enums:"1,2,3,5" example:"2"`
 }
 
 // OrderNotifyResponseEpay epay订单异步回调结构体

@@ -1,0 +1,17 @@
+services:
+  wallet-ltc:
+    build:
+      context: ./deploy
+      target: litecoin
+    restart: unless-stopped
+    network_mode: service:epusdt
+    stop_grace_period: 2m
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    tmpfs:
+      - /scratch:mode=0700,size=512m
+      - /tmp:mode=1777,size=128m
+    volumes:
+      - ./runtime/wallets/LTC:/wallet
+      - ./runtime/epusdt/wallet-control/LTC:/control

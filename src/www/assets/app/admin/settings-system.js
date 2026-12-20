@@ -4,8 +4,20 @@ import { pageHeader, loadSettings, saveSettings, boolValue } from './common.js';
 
 export default async function render(el) {
   const s = await loadSettings('system');
+  const endpoint='/admin/api/v1/native-windows';
+  const windows=await get(endpoint);
+  const times=buildForm(['ltc','xmr'].flatMap(coin=>['','_wait'].map(suffix=>({
+    name:coin+suffix,label:coin.toUpperCase()+(suffix?' 确认等待期（分钟）':' 付款有效期（分钟）'),
+    type:'number',min:30,max:1440,step:1,required:true,value:windows[coin+suffix]
+  }))));
+  const saveTimes=actionButton('保存充值时限',async()=>{
+    const values=Object.fromEntries(Object.entries(times.values()).map(([k,v])=>[k,Number(v)]));
+    if(Object.values(values).some(v=>!Number.isInteger(v)||v<30||v>1440)) return toast('请填写 30 到 1440 之间的整数','danger');
+    await post(endpoint,values);
+    toast('已保存，对新建的新版发卡充值订单生效','success');
+  },'primary');
   const form = buildForm([
-    { type: 'note', label: '订单有效期和回调重试次数在 .env 中配置（order_expiration_time、order_notice_max_retry），修改后需重启服务。' },
+    { type: 'note', label: '通用订单有效期和回调重试次数在 .env 中配置（order_expiration_time、order_notice_max_retry），修改后需重启服务。' },
     { name: 'system.amount_precision', label: '金额小数位数', type: 'number', min: 2, max: 6, value: s['system.amount_precision'] || 2, hint: '2–6 位。位数越多，同一地址可同时容纳的待支付订单越多。' },
     { name: 'system.wallet_allocate_mode', label: '收款地址分配方式', type: 'select', value: s['system.wallet_allocate_mode'] || 'random', options: [{ value: 'random', label: '随机' }, { value: 'sequential', label: '依次' }], hint: '两种方式都会优先使用当前没有待支付订单的地址。随机更难被看出规律；依次按地址添加顺序轮询。保存后立即生效。' },
     { name: 'system.log_level', label: '日志级别', type: 'select', value: s['system.log_level'] || 'error', options: ['debug', 'info', 'warn', 'error'].map((v) => ({ value: v, label: v })) },
@@ -37,6 +49,7 @@ export default async function render(el) {
     el,
     pageHeader('系统'),
     card('运行参数', form.element, h('div', { class: 'row', style: { marginTop: '16px' } }, save)),
+    card('LTC / XMR 充值时限', h('p',{class:'muted'},'仅用于新版发卡系统的充值订单。每项 30–1440 分钟。仅在付款截止前检测到足额上链交易时，才会从付款截止时刻起延长确认时间。'),times.element,saveTimes),
     card('版本', versionBox),
     card('诊断数据导出', h('p', { class: 'muted' }, '下载最近 24 小时的订单处理事件（JSON Lines），可按订单号或交易哈希筛选。'),
       h('div', { class: 'row' }, reference, actionButton('下载', () => download('/admin/api/v1/diagnostics/export', { reference: reference.value.trim() }, 'epusdt-diagnostics.jsonl')))),

@@ -54,6 +54,8 @@ func SetupTestDatabases(t testing.TB) func() {
 		&mdb.ProviderOrder{},
 		&mdb.WalletAddress{},
 		&mdb.ApiKey{},
+		&mdb.ApiKeyWallet{},
+		&mdb.ApiKeyAsset{},
 		&mdb.CallbackSigningKey{},
 		&mdb.Setting{},
 		&mdb.RateCache{},
@@ -63,6 +65,7 @@ func SetupTestDatabases(t testing.TB) func() {
 		&mdb.RpcNode{},
 		&mdb.ScannerNodeMigration{},
 		&mdb.AdminUser{},
+		&mdb.AdminTotpTicket{},
 	)
 	mustMigrate(t, runtimeDB, &mdb.TransactionLock{}, &mdb.EvmScanCursor{})
 

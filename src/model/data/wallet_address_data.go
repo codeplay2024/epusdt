@@ -1,6 +1,7 @@
 package data
 
 import (
+	"regexp"
 	"strings"
 
 	scanner "github.com/GMWalletApp/ChainScanner"
@@ -25,9 +26,18 @@ func normalizeWalletNetwork(network string) string {
 
 // ReceivingAddress returns a wallet address suitable for storage, payment and
 // scanner subscription. TON keeps the user-friendly form used in the cashier.
+var ltcAddress = regexp.MustCompile("^ltc1q[023456789acdefghjklmnpqrstuvwxyz]{38}$")
+var xmrAddress = regexp.MustCompile("^8[1-9A-HJ-NP-Za-km-z]{94}$")
+
 func ReceivingAddress(network, address string) (string, error) {
 	network = normalizeWalletNetwork(network)
 	address = strings.TrimSpace(address)
+	if mdb.SingleUse(network) {
+		if network == mdb.NetworkLitecoin && ltcAddress.MatchString(address) || network == mdb.NetworkMonero && xmrAddress.MatchString(address) {
+			return address, nil
+		}
+		return "", constant.InvalidReceivingAddress
+	}
 	if network == mdb.NetworkXLayer {
 		// Historical hosted X Layer wallet records use the EVM address format.
 		network = mdb.NetworkEthereum
@@ -136,7 +146,7 @@ func GetAvailableWalletAddress() ([]mdb.WalletAddress, error) {
 // PaymentWatchAddresses includes outstanding invoices even after their wallet is removed.
 func PaymentWatchAddresses() ([]scanner.Watch, error) {
 	var watches []scanner.Watch
-	err := dao.Mdb.Model(&mdb.Orders{}).Distinct("network, receive_address AS address").
+	err := dao.Mdb.Model(&mdb.Orders{}).Distinct("network, receive_address AS address").Where("network NOT IN ?", []string{mdb.NetworkMonero, mdb.NetworkLitecoin}).
 		Where("status IN ?", []int{mdb.StatusWaitPay, mdb.StatusConfirming}).
 		Where("(pay_provider IS NULL OR pay_provider IN ?)", []string{"", mdb.PaymentProviderOnChain}).
 		Where("receive_address <> '' AND token <> '' AND actual_amount > 0").
@@ -167,8 +177,11 @@ func WithReceivingWallet(walletID uint64, save func(*gorm.DB) error) error {
 func GetAvailableWalletAddressByNetwork(network string) ([]mdb.WalletAddress, error) {
 	network = normalizeWalletNetwork(network)
 	var list []mdb.WalletAddress
-	err := dao.Mdb.Model(list).
-		Where("status = ?", mdb.TokenStatusEnable).
+	q := dao.Mdb.Model(list)
+	if mdb.SingleUse(network) {
+		q = q.Where("address NOT IN (?)", dao.Mdb.Model(&mdb.NativeLease{}).Select("address").Where("network = ?", network))
+	}
+	err := q.Where("status = ?", mdb.TokenStatusEnable).
 		Where("network = ?", network).
 		Order("id ASC").
 		Find(&list).Error
@@ -177,6 +190,10 @@ func GetAvailableWalletAddressByNetwork(network string) ([]mdb.WalletAddress, er
 	}
 	available := list[:0]
 	for _, row := range list {
+		if row.Source == mdb.WalletSourceRPC && mdb.SingleUse(network) {
+			available = append(available, row)
+			continue
+		}
 		address, err := ReceivingAddress(network, row.Address)
 		if err == nil {
 			row.Address = address

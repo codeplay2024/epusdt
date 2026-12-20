@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"strings"
+
 	"github.com/GMWalletApp/epusdt/model/data"
 	"github.com/GMWalletApp/epusdt/model/mdb"
 	"github.com/GMWalletApp/epusdt/util/constant"
@@ -16,9 +18,29 @@ type LoginRequest struct {
 
 // LoginResponse is the response for a successful login.
 type LoginResponse struct {
-	Token    string `json:"token" example:"eyJhbGciOiJIUzI1NiIs..."`
-	Username string `json:"username" example:"admin"`
-	UserID   uint64 `json:"user_id" example:"1"`
+	Token       string `json:"token,omitempty" example:"eyJhbGciOiJIUzI1NiIs..."`
+	Username    string `json:"username,omitempty" example:"admin"`
+	UserID      uint64 `json:"user_id,omitempty" example:"1"`
+	NeedTotp    bool   `json:"need_totp,omitempty" example:"true"`
+	LoginTicket string `json:"login_ticket,omitempty"`
+}
+
+type LoginTotpRequest struct {
+	LoginTicket string `json:"login_ticket" validate:"required"`
+	Code        string `json:"code" validate:"required"`
+}
+
+type TotpPasswordRequest struct {
+	Password string `json:"password" validate:"required"`
+}
+
+type TotpCodeRequest struct {
+	Code string `json:"code" validate:"required"`
+}
+
+type TotpDisableRequest struct {
+	Password string `json:"password" validate:"required"`
+	Code     string `json:"code" validate:"required"`
 }
 
 // ChangePasswordRequest is the payload for changing admin password.
@@ -63,16 +85,26 @@ func (c *BaseAdminController) Login(ctx echo.Context) error {
 		adminLoginLimiter.Failed(clientIP, req.Username)
 		return c.FailJson(ctx, constant.AdminInvalidCredentialErr)
 	}
-	adminLoginLimiter.Succeeded(clientIP, req.Username)
 	if user.Status != mdb.AdminUserStatusEnable {
 		return c.FailJson(ctx, constant.AdminUserDisabledErr)
 	}
+	if user.TotpEnabled {
+		ticket, ticketErr := data.IssueAdminTotpTicket(user.ID)
+		if ticketErr != nil {
+			return c.FailJson(ctx, ticketErr)
+		}
+		return c.SucJson(ctx, LoginResponse{NeedTotp: true, LoginTicket: ticket})
+	}
+	adminLoginLimiter.Succeeded(clientIP, req.Username)
+	return c.finishLogin(ctx, user)
+}
+
+func (c *BaseAdminController) finishLogin(ctx echo.Context, user *mdb.AdminUser) error {
 	token, err := appjwt.Sign(user.ID, user.Username, user.SessionVersion)
 	if err != nil {
 		return c.FailJson(ctx, err)
 	}
-	err = data.TouchAdminUserLastLogin(user.ID)
-	if err != nil {
+	if err = data.TouchAdminUserLastLogin(user.ID); err != nil {
 		return c.FailJson(ctx, err)
 	}
 	return c.SucJson(ctx, LoginResponse{
@@ -80,6 +112,128 @@ func (c *BaseAdminController) Login(ctx echo.Context) error {
 		Username: user.Username,
 		UserID:   user.ID,
 	})
+}
+
+// LoginTotp completes login after a correct password when TOTP is enabled.
+func (c *BaseAdminController) LoginTotp(ctx echo.Context) error {
+	req := new(LoginTotpRequest)
+	if err := ctx.Bind(req); err != nil {
+		return c.FailJson(ctx, constant.ParamsMarshalErr)
+	}
+	if err := c.ValidateStruct(ctx, req); err != nil {
+		return c.FailJson(ctx, err)
+	}
+	clientIP := ctx.RealIP()
+	ticket, user, err := data.LookupAdminTotpTicket(req.LoginTicket)
+	if err != nil {
+		return c.FailJson(ctx, constant.AdminTotpTicketErr)
+	}
+	if !adminLoginLimiter.Allowed(clientIP, user.Username) {
+		return c.FailJson(ctx, constant.AdminLoginThrottledErr)
+	}
+	if user.Status != mdb.AdminUserStatusEnable {
+		return c.FailJson(ctx, constant.AdminUserDisabledErr)
+	}
+	if err := data.VerifyAdminTotp(user, strings.TrimSpace(req.Code)); err != nil {
+		adminLoginLimiter.Failed(clientIP, user.Username)
+		return c.FailJson(ctx, constant.AdminTotpInvalidErr)
+	}
+	if err := data.ConsumeAdminTotpTicket(ticket.ID); err != nil {
+		return c.FailJson(ctx, constant.AdminTotpTicketErr)
+	}
+	adminLoginLimiter.Succeeded(clientIP, user.Username)
+	return c.finishLogin(ctx, user)
+}
+
+func (c *BaseAdminController) BeginTotpSetup(ctx echo.Context) error {
+	user, err := c.currentAdmin(ctx)
+	if err != nil {
+		return c.FailJson(ctx, err)
+	}
+	req := new(TotpPasswordRequest)
+	if err := ctx.Bind(req); err != nil {
+		return c.FailJson(ctx, constant.ParamsMarshalErr)
+	}
+	if err := c.ValidateStruct(ctx, req); err != nil {
+		return c.FailJson(ctx, err)
+	}
+	if !data.VerifyPassword(user.PasswordHash, req.Password) {
+		return c.FailJson(ctx, constant.AdminOldPasswordErr)
+	}
+	if user.TotpEnabled {
+		return c.FailJson(ctx, constant.AdminTotpEnabledErr)
+	}
+	secret, otpauth, err := data.BeginAdminTotpSetup(user)
+	if err != nil {
+		return c.FailJson(ctx, err)
+	}
+	return c.SucJson(ctx, map[string]string{"secret": secret, "otpauth_url": otpauth})
+}
+
+func (c *BaseAdminController) EnableTotp(ctx echo.Context) error {
+	user, err := c.currentAdmin(ctx)
+	if err != nil {
+		return c.FailJson(ctx, err)
+	}
+	req := new(TotpCodeRequest)
+	if err := ctx.Bind(req); err != nil {
+		return c.FailJson(ctx, constant.ParamsMarshalErr)
+	}
+	if err := c.ValidateStruct(ctx, req); err != nil {
+		return c.FailJson(ctx, err)
+	}
+	if user.TotpEnabled {
+		return c.FailJson(ctx, constant.AdminTotpEnabledErr)
+	}
+	if strings.TrimSpace(user.TotpPending) == "" {
+		return c.FailJson(ctx, constant.AdminTotpSetupRequiredErr)
+	}
+	if err := data.ConfirmAdminTotpSetup(user, strings.TrimSpace(req.Code)); err != nil {
+		return c.FailJson(ctx, constant.AdminTotpInvalidErr)
+	}
+	return c.SucJson(ctx, nil)
+}
+
+func (c *BaseAdminController) DisableTotp(ctx echo.Context) error {
+	user, err := c.currentAdmin(ctx)
+	if err != nil {
+		return c.FailJson(ctx, err)
+	}
+	req := new(TotpDisableRequest)
+	if err := ctx.Bind(req); err != nil {
+		return c.FailJson(ctx, constant.ParamsMarshalErr)
+	}
+	if err := c.ValidateStruct(ctx, req); err != nil {
+		return c.FailJson(ctx, err)
+	}
+	if !user.TotpEnabled {
+		return c.FailJson(ctx, constant.AdminTotpDisabledErr)
+	}
+	if !data.VerifyPassword(user.PasswordHash, req.Password) {
+		return c.FailJson(ctx, constant.AdminOldPasswordErr)
+	}
+	if err := data.VerifyAdminTotp(user, strings.TrimSpace(req.Code)); err != nil {
+		return c.FailJson(ctx, constant.AdminTotpInvalidErr)
+	}
+	if err := data.DisableAdminTotp(user.ID); err != nil {
+		return c.FailJson(ctx, err)
+	}
+	return c.SucJson(ctx, nil)
+}
+
+func (c *BaseAdminController) currentAdmin(ctx echo.Context) (*mdb.AdminUser, error) {
+	uid := currentAdminUserID(ctx)
+	if uid == 0 {
+		return nil, constant.AdminUnauthorizedErr
+	}
+	user, err := data.GetAdminUserByID(uid)
+	if err != nil {
+		return nil, err
+	}
+	if user.ID == 0 {
+		return nil, constant.AdminUserNotFoundErr
+	}
+	return user, nil
 }
 
 // GetInitialPasswordHash returns the initial-password fingerprint so the

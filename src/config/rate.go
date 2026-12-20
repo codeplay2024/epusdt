@@ -99,6 +99,13 @@ func GetRateForCoin(coin string, base string) float64 {
 	rate := rateFromSnapshot(snapshot, coin)
 	now := rateNow()
 	if found && rate > 0 {
+		// A stale volatile quote must not create a new native invoice.
+		if (coin == "ltc" || coin == "xmr") && isRateCacheStale(snapshot, now) {
+			if isRateRefreshDue(snapshot, now) {
+				go func() { _ = refreshRateBaseForCoin(base, coin, false) }()
+			}
+			return 0
+		}
 		if isRateCacheStale(snapshot, now) && isRateRefreshDue(snapshot, now) {
 			go func() {
 				_ = refreshRateBaseForCoin(base, coin, false)
@@ -114,6 +121,9 @@ func GetRateForCoin(coin string, base string) float64 {
 	}
 	_ = refreshRateBaseForCoin(base, coin, false)
 	snapshot, _ = loadRateCacheSnapshot(base)
+	if (coin == "ltc" || coin == "xmr") && isRateCacheStale(snapshot, rateNow()) {
+		return 0
+	}
 	return rateFromSnapshot(snapshot, coin)
 }
 

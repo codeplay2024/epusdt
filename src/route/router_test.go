@@ -79,9 +79,14 @@ func setupTestEnv(t *testing.T) *echo.Echo {
 	// ensure tables exist (MdbTableInit uses sync.Once, so migrate directly)
 	dao.Mdb.AutoMigrate(
 		&mdb.Orders{},
+		&mdb.PaymentConfirmation{},
 		&mdb.WalletAddress{},
 		&mdb.AdminUser{},
+		&mdb.AdminLoginTicket{},
+		&mdb.AdminTotpTicket{},
 		&mdb.ApiKey{},
+		&mdb.ApiKeyWallet{},
+		&mdb.ApiKeyAsset{},
 		&mdb.CallbackSigningKey{},
 		&mdb.Setting{},
 		&mdb.RateCache{},
@@ -105,6 +110,18 @@ func setupTestEnv(t *testing.T) *echo.Echo {
 	config.RateCacheSave = data.SaveRateCacheSnapshot
 	config.ResetRateCacheRuntime()
 	t.Cleanup(func() {
+		if dao.Mdb != nil {
+			if db, err := dao.Mdb.DB(); err == nil {
+				_ = db.Close()
+			}
+			dao.Mdb = nil
+		}
+		if dao.RuntimeDB != nil {
+			if db, err := dao.RuntimeDB.DB(); err == nil {
+				_ = db.Close()
+			}
+			dao.RuntimeDB = nil
+		}
 		config.SettingsGetString = nil
 		config.RateCacheLoad = nil
 		config.RateCacheLoadAll = nil
